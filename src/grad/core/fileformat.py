@@ -92,6 +92,7 @@ def _meta_to_json(meta: ProjectMeta) -> dict[str, Any]:
         "modified": meta.modified.isoformat(),
         "sample_rate_hz": meta.sample_rate_hz,
         "time_column": meta.time_column,
+        "time_origin": meta.time_origin.isoformat() if meta.time_origin is not None else None,
         "source_files": list(meta.source_files),
         "notes": meta.notes,
         **meta.extra,
@@ -225,6 +226,13 @@ def _parse_datetime(obj: dict[str, Any], key: str, source: Path) -> datetime:
         _fail(source, f"meta.{key} is not an ISO 8601 date and time: {text!r}")
 
 
+def _parse_optional_datetime(obj: dict[str, Any], key: str, source: Path) -> datetime | None:
+    # Files written before this key existed have no time origin.
+    if obj.get(key) is None:
+        return None
+    return _parse_datetime(obj, key, source)
+
+
 def _meta_from_json(obj: dict[str, Any], source: Path) -> ProjectMeta:
     defaults = ProjectMeta()
     return ProjectMeta(
@@ -233,6 +241,7 @@ def _meta_from_json(obj: dict[str, Any], source: Path) -> ProjectMeta:
         modified=_parse_datetime(obj, "modified", source),
         sample_rate_hz=obj.get("sample_rate_hz"),
         time_column=obj.get("time_column"),
+        time_origin=_parse_optional_datetime(obj, "time_origin", source),
         source_files=tuple(_get(obj, "source_files", list, source)) if "source_files" in obj else (),
         notes=obj.get("notes", defaults.notes),
         extra={k: v for k, v in obj.items() if k not in META_KEYS},
