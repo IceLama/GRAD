@@ -13,7 +13,7 @@
 | Layer | Package | Rules |
 |---|---|---|
 | Core | `grad.core` | Pure Python + numpy/pandas/scipy/statsmodels. **No Qt imports.** Owns the data model, loaders, formula interpreter, pipeline, project I/O and regression. Raises `GradError` subclasses with messages fit to show the user. |
-| Loaders | `grad.core.loaders` | One module per source format. Each returns raw columns plus detected metadata (encoding, delimiter, time column). |
+| Loaders | `grad.core.loaders` | One module per source format behind a common `Loader` interface: `preview` parses the first rows and reports detected options (encoding, delimiter, decimal separator, time column) and warnings; `load` returns a `Project`. Values that are not numbers are reported, never kept as text silently. `merge` combines loaded projects (one after another, or side by side). |
 | UI | `grad.ui` | PySide6 + pyqtgraph. Calls core, renders results, collects user intent. **Never mutates data directly**: it asks core to append an operation. Panels in `ui.panels`, plot widgets in `ui.plots`, user-facing Russian text in `ui/strings.py`. |
 | Resources | `grad.resources` | Icons and other assets, loaded with `importlib.resources`. |
 
@@ -25,7 +25,9 @@ A project consists of:
 
 - **Raw data**: the columns as loaded. Immutable after load; stored once.
 - **Metadata**: source file info, time column name, sample rate (given or derived from the time column),
-  units, and anything else describing the recording. Nothing about the recording is hardcoded.
+  time origin, units, and anything else describing the recording. Nothing about the recording is hardcoded.
+  The time column is always float64 seconds; clock times (`HH:MM:SS`, date and time) are converted to seconds
+  since midnight, and the calendar date of that midnight, when the source has one, is the time origin.
 - **Parameters**: the list of parameter names with per-parameter info (origin raw/derived, unit, display name).
 - **Journal**: an ordered list of operations (e.g. rename, delete parameter, time shift, cut range,
   fill gaps). Each operation is a small serialisable record with its arguments, not a data snapshot.
