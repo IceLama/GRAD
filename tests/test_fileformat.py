@@ -3,7 +3,7 @@ import json
 import struct
 import zipfile
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -139,6 +139,35 @@ def test_round_trip_keeps_metadata_and_odd_names(
     assert dict(loaded.parameters) == dict(project.parameters)
     assert list(loaded.parameters) == list(flight.data.columns)
     assert np.array_equal(loaded.time(), project.time())
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        datetime(2026, 5, 1),
+        datetime(2026, 5, 1, tzinfo=timezone(timedelta(hours=3))),
+        datetime(2026, 5, 1, 0, 0, 0, 250000, tzinfo=UTC),
+    ],
+)
+def test_time_origin_round_trip(tmp_path: Path, origin: datetime) -> None:
+    project = make_project()
+    project.update_meta(time_origin=origin)
+    save(project, tmp_path / "p.gradproj")
+
+    loaded = load(tmp_path / "p.gradproj")
+    assert loaded.meta.time_origin == origin
+    assert loaded.meta.time_origin is not None
+    assert loaded.meta.time_origin.tzinfo == origin.tzinfo
+
+
+def test_file_without_time_origin_opens(tmp_path: Path) -> None:
+    # Files written before the key existed have no time origin.
+    path = tmp_path / "p.gradproj"
+    save(make_project(), path)
+    edit_json(path, lambda d: d["meta"].pop("time_origin"))
+    assert load(path).meta.time_origin is None
+    edit_json(path, lambda d: d["meta"].update(time_origin=None))
+    assert load(path).meta.time_origin is None
 
 
 def test_save_marks_clean_and_updates_modified(tmp_path: Path) -> None:
@@ -400,6 +429,8 @@ def test_bad_json(tmp_path: Path, content: bytes) -> None:
         (lambda d: d["meta"].update(time_column="Нет такого"), "Time column"),
         (lambda d: d["meta"].update(created="вчера"), "ISO 8601"),
         (lambda d: d["meta"].update(created="2026-01-01T10:00:00"), "time zone"),
+        (lambda d: d["meta"].update(time_origin="позавчера"), "ISO 8601"),
+        (lambda d: d["meta"].update(time_origin=20260501), "'time_origin' must be a JSON string"),
         (lambda d: d["meta"].update(sample_rate_hz=-1), "Sample rate"),
         (lambda d: d["parameters"].append({"name": "призрак"}), "neither raw columns"),
         (lambda d: d["parameters"].append(dict(d["parameters"][0])), "listed twice"),

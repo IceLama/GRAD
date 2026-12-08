@@ -131,6 +131,21 @@ def test_meta_rejects_naive_datetime_and_bad_source_files() -> None:
         ProjectMeta(source_files="a.txt")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "origin", [datetime(2026, 5, 1), datetime(2026, 5, 1, tzinfo=timezone(timedelta(hours=3)))]
+)
+def test_time_origin_may_be_naive_or_aware(origin: datetime) -> None:
+    # A naive origin is local clock time with an unknown zone, which is what most recorders write.
+    assert ProjectMeta(time_origin=origin).time_origin == origin
+    assert ProjectMeta().time_origin is None
+
+
+@pytest.mark.parametrize("origin", ["2026-05-01", 0, 1.5])
+def test_time_origin_must_be_a_datetime(origin: object) -> None:
+    with pytest.raises(ProjectValidationError, match="Time origin"):
+        ProjectMeta(time_origin=origin)  # type: ignore[arg-type]
+
+
 def test_extra_fields_must_not_shadow_known_keys() -> None:
     with pytest.raises(ProjectValidationError, match="reserved keys: title"):
         ProjectMeta(extra={"title": "x"})

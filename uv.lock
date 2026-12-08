@@ -198,7 +198,7 @@ dev = [
 requires-dist = [
     { name = "charset-normalizer", specifier = ">=3.4" },
     { name = "numpy", specifier = ">=2.1" },
-    { name = "pandas", specifier = ">=3.0" },
+    { name = "pandas", specifier = ">=3.1" },
     { name = "pyarrow", specifier = ">=18" },
     { name = "pyqtgraph", specifier = ">=0.13.7" },
     { name = "pyside6", specifier = ">=6.8" },

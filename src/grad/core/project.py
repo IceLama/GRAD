@@ -46,7 +46,7 @@ def _frozen_extra(extra: Mapping[str, Any], known: frozenset[str], owner: str) -
 #: Keys of a parameter entry and of `meta` in project.json that the dataclasses below own.
 PARAMETER_KEYS: frozenset[str] = frozenset({"name", "unit", "description", "source"})
 META_KEYS: frozenset[str] = frozenset(
-    {"title", "created", "modified", "sample_rate_hz", "time_column", "source_files", "notes"}
+    {"title", "created", "modified", "sample_rate_hz", "time_column", "time_origin", "source_files", "notes"}
 )
 
 
@@ -100,6 +100,12 @@ class ProjectMeta:
     """Samples per second, if known. Used to build time when there is no time column."""
     time_column: str | None = None
     """Name of the raw column holding time, if any."""
+    time_origin: datetime | None = None
+    """Calendar date and time at which the time column reads 0, if the source gave one.
+
+    Loaders set it for date-and-time columns, whose values become seconds since midnight of the first
+    sample's date; it is that midnight. A naive datetime means local clock time with an unknown time zone.
+    """
     source_files: tuple[str, ...] = ()
     notes: str = ""
     extra: Mapping[str, Any] = field(default_factory=dict, hash=False)
@@ -123,6 +129,8 @@ class ProjectMeta:
 
         if self.time_column is not None and (not isinstance(self.time_column, str) or not self.time_column):
             raise ProjectValidationError(f"Time column must be a non-empty string, got {self.time_column!r}.")
+        if self.time_origin is not None and not isinstance(self.time_origin, datetime):
+            raise ProjectValidationError(f"Time origin must be a datetime, got {self.time_origin!r}.")
 
         if isinstance(self.source_files, str) or not all(isinstance(f, str) for f in self.source_files):
             raise ProjectValidationError("Source files must be a sequence of strings.")
