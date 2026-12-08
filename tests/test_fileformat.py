@@ -142,17 +142,22 @@ def test_round_trip_keeps_metadata_and_odd_names(
 
 
 def test_save_marks_clean_and_updates_modified(tmp_path: Path) -> None:
-    project = make_project()
-    before = project.meta
+    # Start from a fixed past time: the system clock may not advance between creating and saving the
+    # project (its resolution on Windows is coarse), so comparing two `now()` readings would be flaky.
+    past = datetime(2025, 1, 1, tzinfo=UTC)
+    data = pd.DataFrame({"Time": [0.0, 0.5, 1.0], "Мост 1.T": [1.0, np.nan, -2.5]})
+    project = Project(data, ProjectMeta(title="Полёт", created=past, modified=past, time_column="Time"))
     changes: list[str] = []
     project.subscribe(lambda change: changes.append(change))
 
+    started = datetime.now(UTC)
     save(project, tmp_path / "p.gradproj")
+    finished = datetime.now(UTC)
 
     assert not project.dirty
     assert changes == ["saved"]
-    assert project.meta.modified > before.modified
-    assert project.meta.created == before.created
+    assert started <= project.meta.modified <= finished
+    assert project.meta.created == past
     loaded = load(tmp_path / "p.gradproj")
     assert not loaded.dirty
     assert loaded.meta.modified == project.meta.modified
