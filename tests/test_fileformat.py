@@ -16,6 +16,16 @@ import pytest
 from grad.core import fileformat
 from grad.core.errors import GradError, GradFileError, ProjectFileError, UnsupportedVersionError
 from grad.core.fileformat import JSON_ENTRY, RAW_ENTRY, SCHEMA_VERSION, load, save
+from grad.core.operations import (
+    Crop,
+    CutMode,
+    CutRange,
+    Interpolate,
+    InterpolationMethod,
+    ShiftSamples,
+    ZeroOffset,
+)
+from grad.core.pipeline import compute
 from grad.core.project import ParameterMeta, ParameterSource, Project, ProjectMeta
 
 if TYPE_CHECKING:
@@ -196,7 +206,7 @@ def test_formulas_journal_and_calibrations_round_trip(tmp_path: Path) -> None:
     project = make_project(
         formulas={"Мост 1.T_h": "`Мост 1.T` - 1"},
         parameters={"Мост 1.T_h": ParameterMeta("Мост 1.T_h", unit="мВ/В", source=ParameterSource.DERIVED)},
-        journal=[{"op": "time_shift", "seconds": 0.25}],
+        journal=[ShiftSamples(["Мост 1.T"], 1), CutRange(0.25, 0.75, CutMode.SPLICE)],
         calibrations=[{"name": "К1", "coefficients": [1.5, -0.25]}],
     )
     save(project, tmp_path / "p.gradproj")
@@ -205,6 +215,65 @@ def test_formulas_journal_and_calibrations_round_trip(tmp_path: Path) -> None:
     assert loaded.parameters["Мост 1.T_h"] == project.parameters["Мост 1.T_h"]
     assert loaded.journal == project.journal
     assert loaded.calibrations == project.calibrations
+
+
+def test_journal_round_trips_through_project_json(
+    tmp_path: Path, flight_data_factory: "FlightDataFactory"
+) -> None:
+    flight = flight_data_factory(
+        fs=32.0,
+        duration=3.0,
+        names={"load": "Нагрузка, кН", "bridge_1": "Мост 1.T", "bridge_2": "bridge 2 (raw).v"},
+        nan_gaps=[(0.5, 0.75)],
+    )
+    project = Project(flight.data, ProjectMeta(time_column=flight.time))
+    for op in [
+        ShiftSamples(["Мост 1.T", "bridge 2 (raw).v"], 2),
+        ZeroOffset("Нагрузка, кН", 0.1, 0.3),
+        Interpolate(None, InterpolationMethod.NEAREST),
+        CutRange(1.0, 1.5, CutMode.SPLICE),
+        Crop(0.25, 2.0),
+        CutRange(1.1, 1.3),
+    ]:
+        project.apply(op)
+    project.undo()
+    path = tmp_path / "журнал.gradproj"
+    save(project, path)
+
+    loaded = load(path)
+    assert loaded.journal == project.journal
+    assert loaded.redo_journal == ()  # the redo list is not saved
+    expected, actual = compute(project), compute(loaded)
+    pd.testing.assert_frame_equal(actual.df, expected.df, check_exact=True)
+    assert actual.time.tolist() == expected.time.tolist()
+    assert actual.log == expected.log
+
+    journal = json.loads(read_entries(path)[JSON_ENTRY])["journal"]
+    assert [entry["op"] for entry in journal] == [
+        "shift_samples",
+        "zero_offset",
+        "interpolate",
+        "cut_range",
+        "crop",
+    ]
+    assert journal[1]["value"] == project.journal[1].to_dict()["value"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"op": "time_shift", "seconds": 0.25}, "journal entry 1: Unknown operation 'time_shift'"),
+        ("crop", "journal entry 1: An operation must be a JSON object"),
+        ({"op": "crop", "t_start": 0}, "journal entry 1: Operation 'crop' lacks field"),
+        ({"op": "crop", "t_start": 2, "t_end": 1}, "journal entry 1: Operation 'crop' is invalid"),
+    ],
+)
+def test_invalid_journal_entries(tmp_path: Path, entry: Any, message: str) -> None:
+    path = tmp_path / "p.gradproj"
+    save(make_project(), path)
+    edit_json(path, lambda d: d.update(journal=[entry, {"op": "crop", "t_start": 0, "t_end": 1}]))
+    with pytest.raises(ProjectFileError, match=message):
+        load(path)
 
 
 @pytest.mark.parametrize(

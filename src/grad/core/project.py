@@ -1,7 +1,8 @@
 """Project model: immutable raw data plus metadata, parameters, formulas, journal and calibrations.
 
-Raw data is stored once and never mutated; `Project.raw` hands out copy-on-write views. Metadata objects are
-frozen, so every change goes through a `Project` method that marks the project dirty and notifies observers.
+Raw data is stored once and never mutated; `Project.raw` hands out copy-on-write views. Metadata objects and
+journal operations are frozen, so every change goes through a `Project` method that marks the project dirty
+and notifies observers. The working data is computed from the project by `grad.core.pipeline`.
 """
 
 import copy
@@ -17,7 +18,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from grad.core.errors import ProjectValidationError, TimeBaseError
+from grad.core import pipeline
+from grad.core.errors import JournalError, ProjectValidationError, TimeBaseError
+from grad.core.operations import Operation
 
 
 def utc_now() -> datetime:
@@ -143,6 +146,8 @@ class ProjectChange(StrEnum):
 
     META = "meta"
     PARAMETERS = "parameters"
+    JOURNAL = "journal"
+    """An operation was appended, undone or redone."""
     SAVED = "saved"
     """The project was saved: `modified` was updated and the dirty flag cleared."""
 
@@ -183,7 +188,11 @@ class Project:
     """A GRAD project.
 
     Holds the raw data (never mutated), metadata, per-parameter info, formulas, the operation journal and
-    calibrations. Formulas, journal and calibrations are only stored and round-tripped in this version.
+    calibrations. `grad.core.pipeline.compute` turns it into working data. Formulas and calibrations are only
+    stored and round-tripped in this version.
+
+    The journal changes only through `apply`, `undo` and `redo`. Undone operations wait in the redo list,
+    which lives in memory only and is cleared when a new operation is applied.
     """
 
     def __init__(
@@ -192,7 +201,7 @@ class Project:
         meta: ProjectMeta | None = None,
         parameters: Mapping[str, ParameterMeta] | None = None,
         formulas: Mapping[str, str] | None = None,
-        journal: Sequence[Any] = (),
+        journal: Sequence[Operation] = (),
         calibrations: Sequence[Any] = (),
         extra: Mapping[str, Any] | None = None,
         *,
@@ -211,7 +220,9 @@ class Project:
         self._formulas: dict[str, str] = self._checked_formulas(formulas or {})
         self._meta: ProjectMeta = self._checked_meta(meta if meta is not None else ProjectMeta())
         self._parameters: dict[str, ParameterMeta] = self._checked_parameters(parameters or {})
-        self._journal: list[Any] = copy.deepcopy(list(journal))
+        self._journal: list[Operation] = self._checked_journal(journal)
+        self._redo: list[Operation] = []
+        """Undone operations, the most recently undone last."""
         self._calibrations: list[Any] = copy.deepcopy(list(calibrations))
         self._extra: Mapping[str, Any] = _frozen_extra(extra or {}, RESERVED_KEYS, "Project")
         self._dirty = dirty
@@ -230,6 +241,14 @@ class Project:
                     "formulas define new parameters only."
                 )
             result[name] = text
+        return result
+
+    @staticmethod
+    def _checked_journal(journal: Sequence[Operation]) -> list[Operation]:
+        result = list(journal)
+        for number, op in enumerate(result, start=1):
+            if not isinstance(op, Operation):
+                raise ProjectValidationError(f"Journal entry {number} is not an operation: {op!r}.")
         return result
 
     def _checked_meta(self, meta: ProjectMeta) -> ProjectMeta:
@@ -295,8 +314,22 @@ class Project:
         return MappingProxyType(self._formulas)
 
     @property
-    def journal(self) -> tuple[Any, ...]:
-        return tuple(copy.deepcopy(self._journal))
+    def journal(self) -> tuple[Operation, ...]:
+        """Applied operations, in order. Operations are immutable."""
+        return tuple(self._journal)
+
+    @property
+    def redo_journal(self) -> tuple[Operation, ...]:
+        """Undone operations in the order `redo` would apply them again: the next one first."""
+        return tuple(reversed(self._redo))
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._journal)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
 
     @property
     def calibrations(self) -> tuple[Any, ...]:
@@ -368,6 +401,44 @@ class Project:
                 "Renaming a parameter is a journal operation, not a metadata change."
             )
         self.set_parameter(replace(self._parameters[name], **changes))
+
+    def apply(self, op: Operation) -> Operation:
+        """Append `op` to the journal and return it as stored.
+
+        The operation is first applied to the current working data. Values it computes from the data (such as
+        the offset of `ZeroOffset`) are filled in. If it cannot be applied, `OperationError` is raised and the
+        project is left as it was. Applying an operation clears the redo list.
+        """
+        if not isinstance(op, Operation):
+            raise ProjectValidationError(f"Expected a journal operation, got {op!r}.")
+        resolved = pipeline.try_append(self, op)
+        self._journal.append(resolved)
+        self._redo.clear()
+        self._changed(ProjectChange.JOURNAL)
+        return resolved
+
+    def undo(self) -> Operation:
+        """Remove the last operation from the journal and return it. Raises `JournalError` if it is empty."""
+        if not self._journal:
+            raise JournalError("There is nothing to undo.")
+        op = self._journal.pop()
+        self._redo.append(op)
+        self._changed(ProjectChange.JOURNAL)
+        return op
+
+    def redo(self) -> Operation:
+        """Apply the most recently undone operation again and return it.
+
+        Raises `JournalError` if nothing was undone, and `OperationError` if the operation no longer applies
+        (for example after the time column was changed); the redo list is then left as it was.
+        """
+        if not self._redo:
+            raise JournalError("There is nothing to redo.")
+        op = pipeline.try_append(self, self._redo[-1])
+        self._redo.pop()
+        self._journal.append(op)
+        self._changed(ProjectChange.JOURNAL)
+        return op
 
     def mark_saved(self, modified: datetime) -> None:
         """Record a successful save at `modified`: update the metadata and clear the dirty flag."""

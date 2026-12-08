@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from grad.core.errors import GradError, ProjectValidationError, TimeBaseError
+from grad.core.errors import GradError, JournalError, OperationError, ProjectValidationError, TimeBaseError
+from grad.core.operations import Crop, ShiftSamples, ZeroOffset
 from grad.core.project import (
     ParameterMeta,
     ParameterSource,
@@ -220,13 +221,16 @@ def test_changing_the_source_frame_does_not_reach_project() -> None:
 
 
 def test_collections_are_read_only() -> None:
-    project = Project(frame(a=[1.0]), formulas={"b": "a"}, journal=[{"op": "x"}])
+    journal = [ShiftSamples(["a"], 1)]
+    project = Project(frame(a=[1.0, 2.0]), formulas={"b": "a"}, journal=journal)
     with pytest.raises(TypeError):
         project.parameters["a"] = ParameterMeta("a")  # type: ignore[index]
     with pytest.raises(TypeError):
         project.formulas["c"] = "a"  # type: ignore[index]
-    project.journal[0]["op"] = "changed"
-    assert project.journal == ({"op": "x"},)
+    journal.append(ShiftSamples(["a"], -1))
+    assert project.journal == (ShiftSamples(["a"], 1),)
+    with pytest.raises(FrozenInstanceError):
+        project.journal[0].samples = 5  # type: ignore[misc]
 
 
 # --- time -------------------------------------------------------------------------------------------------
@@ -371,3 +375,100 @@ def test_created_is_not_touched_by_changes() -> None:
     project.update_meta(notes="Заметка")
     project.mark_saved(datetime(2026, 1, 1, tzinfo=UTC))
     assert project.meta.created == created
+
+
+# --- journal ----------------------------------------------------------------------------------------------
+
+
+def journal_project() -> Project:
+    data = frame(
+        Time=[0.0, 0.5, 1.0, 1.5], **{"Мост 1.T": [1.0, 2.0, np.nan, 4.0], "b c.d": [1.0, 3.0, 5.0, 7.0]}
+    )
+    return Project(data, ProjectMeta(time_column="Time"), dirty=False)
+
+
+def test_apply_stores_the_resolved_operation() -> None:
+    project = journal_project()
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+
+    stored = project.apply(ZeroOffset("Мост 1.T", 0.0, 1.5))
+
+    assert stored == ZeroOffset("Мост 1.T", 0.0, 1.5, value=1.5)
+    assert project.journal == (stored,)
+    assert project.dirty
+    assert changes == [ProjectChange.JOURNAL]
+    assert project.can_undo and not project.can_redo
+
+
+def test_failed_apply_leaves_the_project_unchanged() -> None:
+    project = journal_project()
+    project.apply(ShiftSamples(["b c.d"], 1))
+    project.apply(Crop(0.0, 1.0))
+    project.undo()
+    project.mark_saved(datetime(2026, 1, 1, tzinfo=UTC))
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+
+    for op in (ShiftSamples(["нет"], 1), ShiftSamples(["b c.d"], 4), ZeroOffset("b c.d", 5.0, 6.0)):
+        with pytest.raises(OperationError):
+            project.apply(op)
+    with pytest.raises(ProjectValidationError, match="Expected a journal operation"):
+        project.apply({"op": "crop"})  # type: ignore[arg-type]
+
+    assert project.journal == (ShiftSamples(["b c.d"], 1),)
+    assert project.redo_journal == (Crop(0.0, 1.0),)
+    assert not project.dirty
+    assert changes == []
+
+
+def test_undo_and_redo() -> None:
+    project = journal_project()
+    a, b = ShiftSamples(["b c.d"], 1), Crop(0.0, 1.0)
+    project.apply(a)
+    project.apply(b)
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+
+    assert project.undo() == b
+    assert project.undo() == a
+    assert project.journal == ()
+    assert project.redo_journal == (a, b)
+    assert not project.can_undo and project.can_redo
+    with pytest.raises(JournalError, match="nothing to undo"):
+        project.undo()
+
+    assert project.redo() == a
+    assert project.redo() == b
+    assert project.journal == (a, b)
+    assert project.redo_journal == ()
+    with pytest.raises(JournalError, match="nothing to redo"):
+        project.redo()
+    assert changes == [ProjectChange.JOURNAL] * 4
+
+
+def test_apply_clears_the_redo_list() -> None:
+    project = journal_project()
+    a, b, c = ShiftSamples(["b c.d"], 1), Crop(0.0, 1.0), ShiftSamples(["b c.d"], -1)
+    project.apply(a)
+    project.apply(b)
+    project.undo()
+    project.apply(c)
+    assert project.journal == (a, c)
+    assert project.redo_journal == ()
+
+
+def test_redo_that_no_longer_applies_keeps_the_redo_list() -> None:
+    project = journal_project()
+    project.apply(ShiftSamples(["b c.d"], 1))
+    project.undo()
+    project.update_meta(time_column="b c.d")
+    with pytest.raises(OperationError, match="'b c.d' is the time column"):
+        project.redo()
+    assert project.journal == ()
+    assert project.redo_journal == (ShiftSamples(["b c.d"], 1),)
+
+
+def test_journal_holds_operations_only() -> None:
+    with pytest.raises(ProjectValidationError, match="Journal entry 2 is not an operation"):
+        Project(frame(a=[1.0]), journal=[Crop(0.0, 1.0), {"op": "crop", "t_start": 0.0, "t_end": 1.0}])  # type: ignore[list-item]
