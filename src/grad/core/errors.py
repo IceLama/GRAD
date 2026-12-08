@@ -129,3 +129,14 @@ class LengthMismatchError(GradError):
 
 class MergeError(GradError):
     """Projects cannot be merged: different columns, time columns, sample rates or time values."""
+
+
+class OperationError(GradError):
+    """A journal operation has invalid arguments or cannot be applied to the current data.
+
+    For example: an unknown parameter, a shift as long as the recording, a time range without samples.
+    """
+
+
+class JournalError(GradError):
+    """The journal cannot do what was asked: nothing to undo or redo, or an entry in an unknown format."""
