@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from grad.core.calibration import CalibrationResult, Provenance, fit
 from grad.core.errors import (
+    CalibrationError,
     FormulaError,
     GradError,
     JournalError,
@@ -565,3 +567,74 @@ def test_failed_formula_changes_leave_the_project_untouched() -> None:
     assert dict(project.parameters) == parameters
     assert not project.dirty
     assert changes == []
+
+
+# --- calibrations -----------------------------------------------------------------------------------------
+
+
+def fitted(project: Project, target: str, regressors: list[str]) -> CalibrationResult:
+    return fit(compute(project), target, regressors, provenance=Provenance.of(project))
+
+
+def test_add_and_remove_calibrations(flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(duration=10.0, names=ODD_NAMES)
+    project = Project(flight.data, ProjectMeta(time_column="Time"), dirty=False)
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+    first = fitted(project, "Мост 1.T", ["Нагрузка, кН"])
+    second = fitted(project, "Нагрузка, кН", ["Мост 1.T", "bridge 2 (raw).v"])
+
+    project.add_calibration(first)
+    project.add_calibration(second)
+    assert project.calibrations == (first, second)
+    assert project.dirty
+    assert changes == [ProjectChange.CALIBRATIONS, ProjectChange.CALIBRATIONS]
+
+    assert project.remove_calibration(0) is first
+    assert project.calibrations == (second,)
+    assert changes[-1] == ProjectChange.CALIBRATIONS
+
+
+def test_calibrations_are_given_to_the_constructor(flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(duration=10.0)
+    project = Project(flight.data, ProjectMeta(time_column="Time"))
+    result = fitted(project, "bridge_1", ["load"])
+    assert Project(flight.data, ProjectMeta(time_column="Time"), calibrations=[result]).calibrations == (
+        result,
+    )
+
+
+def test_only_calibration_results_are_kept(flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(duration=10.0)
+    with pytest.raises(ProjectValidationError, match="Calibration 1 is not a calibration result"):
+        Project(flight.data, calibrations=[{"target": "bridge_1"}])  # type: ignore[list-item]
+    project = Project(flight.data, ProjectMeta(time_column="Time"), dirty=False)
+    with pytest.raises(ProjectValidationError, match="Expected a calibration result"):
+        project.add_calibration({"target": "bridge_1"})  # type: ignore[arg-type]
+    assert project.calibrations == ()
+    assert not project.dirty
+
+
+@pytest.mark.parametrize("index", [0, -1, 1, True, "0"])
+def test_removing_a_missing_calibration_is_refused(
+    flight_data_factory: "FlightDataFactory", index: object
+) -> None:
+    flight = flight_data_factory(duration=10.0)
+    project = Project(flight.data, ProjectMeta(time_column="Time"))
+    if index != 0:
+        project.add_calibration(fitted(project, "bridge_1", ["load"]))
+    project.mark_saved(project.meta.modified)
+    with pytest.raises(CalibrationError, match="There is no calibration number"):
+        project.remove_calibration(index)  # type: ignore[arg-type]
+    assert not project.dirty
+
+
+def test_calibrations_survive_journal_changes(flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(duration=10.0)
+    project = Project(flight.data, ProjectMeta(time_column="Time"))
+    result = fitted(project, "bridge_1", ["load"])
+    project.add_calibration(result)
+    project.apply(Crop(0.0, 5.0))
+    project.add_formula("x", "load * 2")
+    assert project.calibrations == (result,)
+    assert project.calibrations[0].provenance.journal_length == 0

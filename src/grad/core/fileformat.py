@@ -7,7 +7,8 @@ A project file is a ZIP archive without compression (ZIP_STORED) holding two ent
   Fields this version does not know are kept and written back unchanged. Journal entries are operations in
   their JSON form, `{"op": kind, ...}`; an unknown kind makes the file unreadable rather than being skipped.
   `formulas` maps each derived parameter to its formula text, or to `{"legacy": text}` for a GRAD v1 formula
-  that could not be translated.
+  that could not be translated. `calibrations` lists calibration results in their JSON form
+  (`CalibrationResult.to_dict`); a damaged entry makes the file unreadable.
 
 Saving is atomic: the archive is written to a temporary file next to the target and moved over it with
 `os.replace`, so a failed save never damages the existing file.
@@ -27,7 +28,9 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from grad.core.calibration import CalibrationResult
 from grad.core.errors import (
+    CalibrationError,
     FormulaError,
     GradFileError,
     JournalError,
@@ -93,7 +96,7 @@ def _document(project: Project, meta: ProjectMeta) -> dict[str, Any]:
         "parameters": [_parameter_to_json(p) for p in project.parameters.values()],
         "formulas": {name: _formula_to_json(f) for name, f in project.formulas.items()},
         "journal": [op.to_dict() for op in project.journal],
-        "calibrations": list(project.calibrations),
+        "calibrations": [result.to_dict() for result in project.calibrations],
     }
     document.update(project.extra)
     return document
@@ -190,7 +193,7 @@ def load(path: str | os.PathLike[str]) -> Project:
             parameters=_parameters_from_json(_get(document, "parameters", list, source), source),
             formulas=_formulas_from_json(_get(document, "formulas", dict, source), source),
             journal=_journal_from_json(_get(document, "journal", list, source), source),
-            calibrations=_get(document, "calibrations", list, source),
+            calibrations=_calibrations_from_json(_get(document, "calibrations", list, source), source),
             extra={k: v for k, v in document.items() if k not in RESERVED_KEYS},
             dirty=False,
         )
@@ -308,6 +311,16 @@ def _journal_from_json(entries: list[Any], source: Path) -> list[Operation]:
         except JournalError as exc:
             _fail(source, f"journal entry {number}: {exc}")
     return journal
+
+
+def _calibrations_from_json(entries: list[Any], source: Path) -> list[CalibrationResult]:
+    calibrations: list[CalibrationResult] = []
+    for number, entry in enumerate(entries, start=1):
+        try:
+            calibrations.append(CalibrationResult.from_dict(entry))
+        except CalibrationError as exc:
+            _fail(source, f"calibration {number}: {exc}")
+    return calibrations
 
 
 def _table_to_frame(table: pa.Table, source: Path) -> pd.DataFrame:

@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from grad.core import fileformat
+from grad.core.calibration import CalibrationResult, Coefficient, Provenance, fit
 from grad.core.errors import GradError, GradFileError, ProjectFileError, UnsupportedVersionError
 from grad.core.fileformat import JSON_ENTRY, RAW_ENTRY, SCHEMA_VERSION, load, save
 from grad.core.formulas import Formula, FormulaSet
@@ -53,6 +54,30 @@ def assert_bit_exact(actual: pd.DataFrame, expected: pd.DataFrame) -> None:
         a = actual[name].to_numpy().view(np.uint64)
         e = expected[name].to_numpy().view(np.uint64)
         assert np.array_equal(a, e), name
+
+
+def small_calibration() -> CalibrationResult:
+    return CalibrationResult(
+        target="Мост 1.T",
+        regressors=("Time",),
+        intercept=True,
+        t_range=(0.0, 1.0),
+        coefficients=(
+            Coefficient("Time", 1.5, 0.1, (1.2, 1.8)),
+            Coefficient(None, -0.25, 0.01, (-0.3, -0.2)),
+        ),
+        r_squared=0.99,
+        adj_r_squared=0.98,
+        residual_std=0.05,
+        max_abs_residual=0.1,
+        reduced_error_pct=4.0,
+        condition_number=3.0,
+        n_used=12,
+        n_dropped=1,
+        warnings=("too_few_points",),
+        timestamp=datetime(2026, 12, 11, 2, 0, tzinfo=UTC),
+        provenance=Provenance(2, ("полёт.csv",)),
+    )
 
 
 def make_project(**kwargs: Any) -> Project:
@@ -208,7 +233,7 @@ def test_formulas_journal_and_calibrations_round_trip(tmp_path: Path) -> None:
         formulas={"Мост 1.T_h": "`Мост 1.T` - 1"},
         parameters={"Мост 1.T_h": ParameterMeta("Мост 1.T_h", unit="мВ/В", source=ParameterSource.DERIVED)},
         journal=[ShiftSamples(["Мост 1.T"], 1), CutRange(0.25, 0.75, CutMode.SPLICE)],
-        calibrations=[{"name": "К1", "coefficients": [1.5, -0.25]}],
+        calibrations=[small_calibration()],
     )
     save(project, tmp_path / "p.gradproj")
     loaded = load(tmp_path / "p.gradproj")
@@ -216,6 +241,24 @@ def test_formulas_journal_and_calibrations_round_trip(tmp_path: Path) -> None:
     assert loaded.parameters["Мост 1.T_h"] == project.parameters["Мост 1.T_h"]
     assert loaded.journal == project.journal
     assert loaded.calibrations == project.calibrations
+
+
+def test_fitted_calibrations_round_trip(tmp_path: Path, flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(fs=32.0, duration=20.0, names=ODD_NAMES, nan_gaps=[(2.0, 3.0)])
+    project = Project(flight.data, ProjectMeta(time_column=flight.time, source_files=("полёт 1.csv",)))
+    project.apply(Crop(1.0, 18.0))
+    working = compute(project)
+    load_name, bridge_1, bridge_2 = ODD_NAMES["load"], ODD_NAMES["bridge_1"], ODD_NAMES["bridge_2"]
+    provenance = Provenance.of(project)
+    project.add_calibration(fit(working, bridge_1, [load_name], (2.5, 15.0), provenance=provenance))
+    project.add_calibration(
+        fit(working, load_name, [bridge_1, bridge_2], intercept=False, provenance=provenance)
+    )
+
+    save(project, tmp_path / "p.gradproj")
+    loaded = load(tmp_path / "p.gradproj")
+    assert loaded.calibrations == project.calibrations
+    assert loaded.calibrations[1].provenance == Provenance(1, ("полёт 1.csv",))
 
 
 def test_journal_round_trips_through_project_json(
@@ -317,24 +360,29 @@ def test_archive_layout(tmp_path: Path) -> None:
 
 def test_unknown_keys_survive_round_trip(tmp_path: Path) -> None:
     first, second = tmp_path / "a.gradproj", tmp_path / "b.gradproj"
-    save(make_project(), first)
+    save(make_project(calibrations=[small_calibration()]), first)
 
     def add_unknown(document: dict[str, Any]) -> None:
         document["future_feature"] = {"enabled": True, "items": [1, "два", None]}
         document["meta"]["aircraft"] = "Ил-114"
         document["parameters"][1]["color"] = "#ff0000"
+        document["calibrations"][0]["model"] = "ols"
+        document["calibrations"][0]["coefficients"][1]["p_value"] = 0.01
 
     edit_json(first, add_unknown)
     loaded = load(first)
     assert loaded.extra == {"future_feature": {"enabled": True, "items": [1, "два", None]}}
     assert loaded.meta.extra == {"aircraft": "Ил-114"}
     assert loaded.parameters["Мост 1.T"].extra == {"color": "#ff0000"}
+    assert loaded.calibrations[0].extra == {"model": "ols"}
 
     save(loaded, second)
     document = json.loads(read_entries(second)[JSON_ENTRY])
     assert document["future_feature"] == {"enabled": True, "items": [1, "два", None]}
     assert document["meta"]["aircraft"] == "Ил-114"
     assert document["parameters"][1]["color"] == "#ff0000"
+    assert document["calibrations"][0]["model"] == "ols"
+    assert document["calibrations"][0]["coefficients"][1]["p_value"] == 0.01
 
 
 def test_save_overwrites_existing_file(tmp_path: Path) -> None:
@@ -508,6 +556,11 @@ def test_bad_json(tmp_path: Path, content: bytes) -> None:
         (lambda d: d.update(formulas={"Time": "1"}), "overwrite a raw parameter"),
         (lambda d: d.pop("journal"), "'journal' is missing"),
         (lambda d: d.update(calibrations={}), "'calibrations' must be a JSON array"),
+        (lambda d: d.update(calibrations=["К1"]), "calibration 1: Calibration must be a JSON object"),
+        (
+            lambda d: d.update(calibrations=[small_calibration().to_dict(), {"target": "Мост 1.T"}]),
+            "calibration 2: Calibration: 'timestamp' is missing",
+        ),
     ],
 )
 def test_inconsistent_json(tmp_path: Path, edit: Callable[[dict[str, Any]], None], message: str) -> None:

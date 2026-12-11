@@ -1,9 +1,9 @@
 """Project model: immutable raw data plus metadata, parameters, formulas, journal and calibrations.
 
 Raw data is stored once and never mutated; `Project.raw` hands out copy-on-write views. Metadata objects,
-journal operations and the formula set are immutable, so every change goes through a `Project` method that
-marks the project dirty and notifies observers. The working data is computed from the project by
-`grad.core.pipeline`.
+journal operations, the formula set and calibration results are immutable, so every change goes through a
+`Project` method that marks the project dirty and notifies observers. The working data is computed from the
+project by `grad.core.pipeline`.
 """
 
 import copy
@@ -20,7 +20,14 @@ import numpy as np
 import pandas as pd
 
 from grad.core import pipeline
-from grad.core.errors import FormulaError, JournalError, ProjectValidationError, TimeBaseError
+from grad.core.calibration import CalibrationResult
+from grad.core.errors import (
+    CalibrationError,
+    FormulaError,
+    JournalError,
+    ProjectValidationError,
+    TimeBaseError,
+)
 from grad.core.formulas import Formula, FormulaSet
 from grad.core.operations import Operation
 
@@ -152,6 +159,8 @@ class ProjectChange(StrEnum):
     """An operation was appended, undone or redone."""
     FORMULAS = "formulas"
     """A formula was added, changed, removed or renamed; derived parameters changed with it."""
+    CALIBRATIONS = "calibrations"
+    """A calibration result was added or removed."""
     SAVED = "saved"
     """The project was saved: `modified` was updated and the dirty flag cleared."""
 
@@ -192,8 +201,8 @@ class Project:
     """A GRAD project.
 
     Holds the raw data (never mutated), metadata, per-parameter info, formulas, the operation journal and
-    calibrations. `grad.core.pipeline.compute` turns it into working data. Calibrations are only stored and
-    round-tripped in this version.
+    calibration results. `grad.core.pipeline.compute` turns it into working data; `grad.core.calibration.fit`
+    computes calibration results from that, and `add_calibration` keeps them.
 
     The journal changes only through `apply`, `undo` and `redo`. Undone operations wait in the redo list,
     which lives in memory only and is cleared when a new operation is applied. Formulas change through
@@ -208,7 +217,7 @@ class Project:
         parameters: Mapping[str, ParameterMeta] | None = None,
         formulas: FormulaSet | Mapping[str, str] | None = None,
         journal: Sequence[Operation] = (),
-        calibrations: Sequence[Any] = (),
+        calibrations: Sequence[CalibrationResult] = (),
         extra: Mapping[str, Any] | None = None,
         *,
         dirty: bool = True,
@@ -233,7 +242,7 @@ class Project:
         self._journal: list[Operation] = self._checked_journal(journal)
         self._redo: list[Operation] = []
         """Undone operations, the most recently undone last."""
-        self._calibrations: list[Any] = copy.deepcopy(list(calibrations))
+        self._calibrations: list[CalibrationResult] = self._checked_calibrations(calibrations)
         self._extra: Mapping[str, Any] = _frozen_extra(extra or {}, RESERVED_KEYS, "Project")
         self._dirty = dirty
         self._observers: list[ProjectObserver] = []
@@ -266,6 +275,14 @@ class Project:
         for number, op in enumerate(result, start=1):
             if not isinstance(op, Operation):
                 raise ProjectValidationError(f"Journal entry {number} is not an operation: {op!r}.")
+        return result
+
+    @staticmethod
+    def _checked_calibrations(calibrations: Sequence[CalibrationResult]) -> list[CalibrationResult]:
+        result = list(calibrations)
+        for number, item in enumerate(result, start=1):
+            if not isinstance(item, CalibrationResult):
+                raise ProjectValidationError(f"Calibration {number} is not a calibration result: {item!r}.")
         return result
 
     def _checked_meta(self, meta: ProjectMeta) -> ProjectMeta:
@@ -351,8 +368,9 @@ class Project:
         return bool(self._redo)
 
     @property
-    def calibrations(self) -> tuple[Any, ...]:
-        return tuple(copy.deepcopy(self._calibrations))
+    def calibrations(self) -> tuple[CalibrationResult, ...]:
+        """Saved calibration results, in the order they were added. Results are immutable."""
+        return tuple(self._calibrations)
 
     @property
     def extra(self) -> Mapping[str, Any]:
@@ -464,6 +482,26 @@ class Project:
         self._parameters = self._checked_parameters(parameters, formulas)
         self._formulas = formulas
         self._changed(ProjectChange.FORMULAS)
+
+    def add_calibration(self, result: CalibrationResult) -> None:
+        """Keep the calibration result `result`, after the others."""
+        if not isinstance(result, CalibrationResult):
+            raise ProjectValidationError(f"Expected a calibration result, got {result!r}.")
+        self._calibrations.append(result)
+        self._changed(ProjectChange.CALIBRATIONS)
+
+    def remove_calibration(self, index: int) -> CalibrationResult:
+        """Remove the calibration result at 0-based `index` and return it.
+
+        Raises `CalibrationError` if there is no calibration at `index`.
+        """
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(self._calibrations):
+            raise CalibrationError(
+                f"There is no calibration number {index!r}; the project has {len(self._calibrations)}."
+            )
+        result = self._calibrations.pop(index)
+        self._changed(ProjectChange.CALIBRATIONS)
+        return result
 
     def apply(self, op: Operation) -> Operation:
         """Append `op` to the journal and return it as stored.
