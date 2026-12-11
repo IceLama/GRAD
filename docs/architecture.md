@@ -149,7 +149,7 @@ parameter on one or more regressors, with or without an intercept.
   means too few points. Warnings never stop a fit.
 - `fitted_values(result, working)` evaluates a result's coefficients on working data over the result's range
   and returns time, measured, fitted and residual values of the rows a fit would use, for residual and
-  measured-versus-fitted plots. On the data the fit was made from, the residuals are the fit's residuals.
+  measured-versus-fitted plots. On the data the fit was made from, the residuals match the fit's to rounding.
 - The equation is written as formula text (names quoted as formulas quote them, numbers by significant
   digits, never fixed decimals), so a calibration can become a derived parameter without retyping it.
 
@@ -235,14 +235,14 @@ data. `write_protocol` writes the page atomically.
   `preview` fails on the file's structure the raw lines are shown with the error. Finishing loads the project in
   the wizard, so a load error is shown there; the current project is replaced only after that, and after
   "Save changes?".
-- **Data menu**: Shift samples moves the selected parameters by N samples (`ShiftSamples`, one journal step);
-  the parameter list's context menu offers it too.
+- **Data menu**: Shift samples moves the selected raw parameters by N samples (`ShiftSamples`, one journal
+  step; time and derived parameters are skipped with a note); the parameter list's context menu offers it too.
 - **Formulas panel** (dock): the derived parameters with expression, unit and status (OK, the error, or a v1
   formula to rewrite) and an editor with highlighting from core `highlight`, completion of parameter names
   (quoted where needed), functions and constants, live validation through core `check_formula` with the error
   position underlined, and the names the formula uses and is used by.
-- **Calibration panel** (one tab per project, from the Analysis menu or a time plot's Send to calibration):
-  target, regressors, range (typed, or the last range a time plot sent), intercept. It shows the equation by
+- **Calibration panel** (one tab per window, from the Analysis menu or a time plot's Send to calibration):
+  target, regressors, range (typed in seconds or as clock time, or a time plot's selection), intercept. It shows the equation by
   significant digits with a copy button, the coefficient table, the statistics with values over the core limits
   highlighted, the warnings, residuals against time and measured against fitted (with y = x), saves results to
   the project and lists, shows and deletes saved ones.
@@ -250,7 +250,8 @@ data. `write_protocol` writes the page atomically.
   clipboard. Numbers keep full precision (the shortest text that reads back as the same float64) and use the
   system locale's decimal separator, so spreadsheet programs read them as numbers.
 - **Export dialogs**: CSV export picks parameters, the whole record or a range, the delimiter, the decimal
-  separator and the units row; the protocol export picks the saved calibrations to include.
+  separator and the units row; the protocol export picks the saved calibrations to include and the significant
+  digits of its numbers.
 
 ## Plots
 
