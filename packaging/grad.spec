@@ -62,7 +62,9 @@ def version_resource():
     numbers = (Version(VERSION).release + (0, 0, 0, 0))[:4]
     strings = {
         "CompanyName": APP_NAME,
-        "FileDescription": DESCRIPTION,
+        # Task Manager and the "Open with" list show FileDescription as the program's name.
+        "FileDescription": APP_NAME,
+        "Comments": DESCRIPTION,
         "FileVersion": VERSION,
         "InternalName": APP_NAME,
         "OriginalFilename": f"{APP_NAME}.exe",
