@@ -10,6 +10,7 @@ from typing import Any
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetricsF
+from shiboken6 import isValid
 
 from grad.ui import strings
 
@@ -108,7 +109,7 @@ class LabelAxisItem(pg.AxisItem):
         text = self.full_label()
         vertical = self.orientation in ("left", "right")
         length = self.size().height() if vertical else self.size().width()
-        if self.label is None or length <= 0:
+        if self.label is None or not isValid(self.label) or length <= 0:
             return text
         metrics = QFontMetricsF(self.label.font())
         return metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(length - self.LABEL_MARGIN_PX, 0.0))
@@ -131,6 +132,8 @@ class LabelAxisItem(pg.AxisItem):
         self.setToolTip(self.full_label())
 
     def resizeEvent(self, ev: Any = None) -> None:
+        if self.label is not None and not isValid(self.label):
+            return  # Qt is shutting down and has already deleted the label's item
         if self.label is not None and self.shown_label() != self._shown_label:
             self.label.setHtml(self.labelString())
         super().resizeEvent(ev)

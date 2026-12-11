@@ -2,6 +2,7 @@ import math
 
 import pyqtgraph as pg
 import pytest
+from PySide6.QtGui import QFontMetricsF
 from pytestqt.qtbot import QtBot
 
 from grad.ui import strings
@@ -95,9 +96,14 @@ def test_long_axis_label_is_shortened_to_fit(qtbot: QtBot) -> None:
     plot = widget.ci.addPlot(axisItems={"left": axis})
     name = "Очень длинное имя параметра <мост> & датчик.T, мВ"
     plot.setLabel("left", name)
-    widget.resize(400, 600)
+    assert axis.label is not None
+    # Fonts differ between systems, so the tall size is taken from the label's own width.
+    needed = QFontMetricsF(axis.label.font()).horizontalAdvance(name) + LabelAxisItem.LABEL_MARGIN_PX
+    tall = int(needed) + 200
+    widget.resize(400, tall)
     widget.show()
     qtbot.waitExposed(widget)
+    qtbot.waitUntil(lambda: axis.size().height() > needed)
     assert axis.labelText == name
     assert axis.toolTip() == name
     assert label_text(axis) == name  # fits: shown as typed, not as HTML
@@ -108,5 +114,5 @@ def test_long_axis_label_is_shortened_to_fit(qtbot: QtBot) -> None:
     assert shown.endswith("…") and name.startswith(shown[:-1])
     assert axis.toolTip() == name
 
-    widget.resize(400, 600)
+    widget.resize(400, tall)
     qtbot.waitUntil(lambda: label_text(axis) == name)
