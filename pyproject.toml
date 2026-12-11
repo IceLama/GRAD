@@ -36,7 +36,7 @@ packages = ["src/grad"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "tools"]
 extend-exclude = ["legacy"]
 
 [tool.ruff.lint]
@@ -49,11 +49,13 @@ known-first-party = ["grad"]
 minversion = "8.0"
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
+pythonpath = ["tools"]
 xfail_strict = true
 qt_api = "pyside6"
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
+extraPaths = ["tools"]
 exclude = ["legacy", "**/__pycache__", ".venv"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
