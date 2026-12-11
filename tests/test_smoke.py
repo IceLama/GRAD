@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 def test_smoke(flight_data_factory: "FlightDataFactory", capsys: pytest.CaptureFixture[str]) -> None:
     # The package is installed and the entry point prints its version.
-    main()
+    assert main(["--version"]) == 0
     assert capsys.readouterr().out.strip() == f"GRAD {grad.__version__}"
     assert grad.__version__ != "0+unknown"
 
