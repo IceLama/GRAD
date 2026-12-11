@@ -13,9 +13,9 @@
 | Layer | Package | Rules |
 |---|---|---|
 | Core | `grad.core` | Pure Python + numpy/pandas/scipy/statsmodels. **No Qt imports.** Owns the data model, loaders, formula interpreter, pipeline, project I/O and regression. Raises `GradError` subclasses with messages fit to show the user. |
-| Loaders | `grad.core.loaders` | One module per source format behind a common `Loader` interface: `preview` parses the first rows and reports detected options (encoding, delimiter, decimal separator, time column) and warnings; `load` returns a `Project`. Values that are not numbers are reported, never kept as text silently. `merge` combines loaded projects (one after another, or side by side). |
-| Export | `grad.core.export` | Writes working data to CSV for other tools. See [Export](#export). |
-| UI | `grad.ui` | PySide6 + pyqtgraph. Calls core, renders results, collects user intent. **Never mutates data directly**: it asks core to append an operation. Panels in `ui.panels`, plot widgets in `ui.plots`, user-facing Russian text in `ui/strings.py`. |
+| Loaders | `grad.core.loaders` | One module per source format behind a common `Loader` interface: `preview` parses the first rows and reports detected options (encoding, delimiter, decimal separator, time column) and warnings; `load` returns a `Project`. Values that are not numbers are reported, never kept as text silently. Formats: delimited text (`csv`), TNWorks single-parameter files (`tnworks`) and GRAD v1 `.grad` files (`legacy_grad`, see [GRAD v1 files](#grad-v1-files)). `peek_lines` reads a file's first lines as text even when `preview` cannot parse it. `merge` combines loaded projects (one after another, or side by side). |
+| Export | `grad.core.export`, `grad.core.report` | Writes working data to CSV for other tools and the calibration protocol to HTML. See [Export](#export). |
+| UI | `grad.ui` | PySide6 + pyqtgraph. Calls core, renders results, collects user intent. **Never mutates data directly**: it asks core to append an operation. Panels in `ui.panels`, plot widgets in `ui.plots`, dialogs in `ui.dialogs`, user-facing Russian text in `ui/strings.py`. |
 | Resources | `grad.resources` | Icons and other assets, loaded with `importlib.resources`. |
 
 Dependencies point one way: `ui -> core`. Core never imports from `ui`, and nothing imports from `legacy/`.
@@ -73,6 +73,24 @@ node by node; anything not listed here is refused with the offending token and i
   meaning carries over exactly; v1's `>`/`<=` time bounds are kept as written rather than rewritten with
   `between`. A v1 formula that cannot be translated is kept as text, flagged as legacy, never evaluated, and
   reported as an error so the UI can show it for manual translation.
+- **Editing support**: `highlight(text)` splits any text, finished or not, into spans (number, parameter name,
+  quoted name, function, constant, keyword, operator, bracket, error) for the editor's colours; it never raises,
+  so the editor never re-implements the language. `check_formula(formulas, name, text, original=...)` tries an
+  edit on the (immutable) formula set without applying it and returns the error (with its position), the names
+  the text uses, those that are not defined yet (allowed, shown as a warning) and the formulas that use `name`.
+
+### GRAD v1 files
+
+`LegacyGradLoader` reads a v1 `.grad` file into a project behind the common loader interface. Every v1 column
+without a formula is raw. A column with a formula becomes a derived parameter defined by the translated
+formula, and the values v1 stored for it are dropped, since the formula recomputes them from the raw inputs
+(v1 had also rounded them). Those stored values are kept as a raw parameter `<name> (v1)` only where they are
+needed: as the previous values a v1 statement keeps (`np.where(..., data['X'])`), when the formula could not
+be translated or would close a cycle (it then stays as v1 text, flagged as legacy, and `preview` lists it with
+the reason so the user can rewrite it), or when the translated formula cannot be evaluated on the file's
+columns (it refers to a column the file lacks, directly or through another formula). A formula on the time column is ignored with a warning. A `Time`
+column that v1 generated (whole second + sample index / 1000) is rebuilt as `start + i / fs` unless the options
+say to keep it.
 
 ## Pipeline
 
@@ -129,6 +147,9 @@ parameter on one or more regressors, with or without an intercept.
   means removed (the standard VIF), with or without an intercept.
 - Warnings: condition number above 1e3 or any VIF above 10 means multicollinearity; fewer than 10 used rows
   means too few points. Warnings never stop a fit.
+- `fitted_values(result, working)` evaluates a result's coefficients on working data over the result's range
+  and returns time, measured, fitted and residual values of the rows a fit would use, for residual and
+  measured-versus-fitted plots. On the data the fit was made from, the residuals are the fit's residuals.
 - The equation is written as formula text (names quoted as formulas quote them, numbers by significant
   digits, never fixed decimals), so a calibration can become a derived parameter without retyping it.
 
@@ -164,15 +185,27 @@ CSV is used only for import and export, never as the project format.
 `grad.core.export.export_csv` writes the working data (journal and formulas applied) to a CSV file that the
 CSV loader reads back with its default options and gets the same numbers:
 
-- UTF-8 with a byte order mark (so spreadsheet programs detect Cyrillic names), `;` between fields, `.` as the
-  decimal separator, one header row of parameter names, quoted only where a name needs it.
+- UTF-8 with a byte order mark (so spreadsheet programs detect Cyrillic names), one header row of parameter
+  names, quoted only where a name needs it. The delimiter is `;` (default), `,` or a tab and the decimal
+  separator `.` (default) or `,`; a comma cannot be both. An optional second header row holds the units (read
+  back with the units row set to line 2).
 - Time comes first: the project's time column, or a column named `Time` built from the time axis when the
   project has none (`Time (2)` and so on if a parameter already has that name). Then the chosen parameters
   in the order given, or every parameter. The time column is never written twice.
+- An optional half-open time range `t1 <= t < t2` limits the rows; a range without samples is refused.
 - Values are written with the shortest text that reads back as the same float64 (no rounding), NaN as an
   empty field, infinities as `inf` and `-inf`.
 - Unknown or repeated parameters, an empty choice and names with line breaks are refused with `ExportError`.
   The file is written atomically, like project files.
+
+**Calibration protocol** (`grad.core.report`): `protocol_html` builds one self-contained HTML page from a
+project, its working data and chosen calibration results: project information (title, source files, sample rate,
+time column, rows, duration), the processing log, the formulas with their units and errors, and per calibration
+its inputs, equation, coefficient table, statistics, warnings and plots. Core draws nothing: the UI renders the
+plots to PNG and passes the bytes, which are embedded as `data:` URIs, and the Russian headings, which live in
+`ui/strings.py`. Every user text (names, formulas, file names) is escaped. Numbers are shown by significant
+digits. A result whose provenance differs from the project's current state is marked as computed from earlier
+data. `write_protocol` writes the page atomically.
 
 ## Application shell
 
@@ -185,8 +218,8 @@ CSV loader reads back with its default options and gets the same numbers:
   a `GradError` becomes a `UserMessage` (a Russian heading chosen by action and error type, with core's
   English message under it) sent by the `error` signal, and the method returns False. Other exceptions
   are bugs and are not caught there.
-- **Main window**: parameter list (left dock), plot tabs (centre; see [Plots](#plots)), processing log with
-  Undo/Redo (right dock).
+- **Main window**: parameter list (left dock), plot tabs (centre; see [Plots](#plots)), formulas (bottom
+  dock), processing log with Undo/Redo (right dock).
   Opening, creating or closing with unsaved changes asks Save / Don't save / Cancel. Save on a project
   without a file runs Save as; cancelling it, or a failed save, cancels the whole action. The current project
   is replaced only after the new one has loaded.
@@ -194,7 +227,30 @@ CSV loader reads back with its default options and gets the same numbers:
   (`logs/grad.log` in the user data folder, `QStandardPaths.AppDataLocation`) and show an error dialog with
   the message and a button that copies the details. The dialog is not blocking, and errors that arrive while
   it is open are added to it, so an exception in a slot never closes the application.
-- **Settings** (recent files, window layout) live in `settings.ini` in the same user data folder.
+- **Settings** (recent files, window layout, last import and export choices) live in `settings.ini` in the
+  same user data folder.
+- **Import wizard** (File > New from files): page 1 picks the loader and its files; page 2 is a form bound to
+  the loader's options with a live preview of the first 50 parsed rows (each column's kind, cells that are not
+  numbers highlighted, warnings listed), editable units and the sample rate prefilled from the estimate. When
+  `preview` fails on the file's structure the raw lines are shown with the error. Finishing loads the project in
+  the wizard, so a load error is shown there; the current project is replaced only after that, and after
+  "Save changes?".
+- **Data menu**: Shift samples moves the selected parameters by N samples (`ShiftSamples`, one journal step);
+  the parameter list's context menu offers it too.
+- **Formulas panel** (dock): the derived parameters with expression, unit and status (OK, the error, or a v1
+  formula to rewrite) and an editor with highlighting from core `highlight`, completion of parameter names
+  (quoted where needed), functions and constants, live validation through core `check_formula` with the error
+  position underlined, and the names the formula uses and is used by.
+- **Calibration panel** (one tab per project, from the Analysis menu or a time plot's Send to calibration):
+  target, regressors, range (typed, or the last range a time plot sent), intercept. It shows the equation by
+  significant digits with a copy button, the coefficient table, the statistics with values over the core limits
+  highlighted, the warnings, residuals against time and measured against fitted (with y = x), saves results to
+  the project and lists, shows and deletes saved ones.
+- **Copying tables** (range statistics, coefficients) puts tab-separated text and an HTML table on the
+  clipboard. Numbers keep full precision (the shortest text that reads back as the same float64) and use the
+  system locale's decimal separator, so spreadsheet programs read them as numbers.
+- **Export dialogs**: CSV export picks parameters, the whole record or a range, the delimiter, the decimal
+  separator and the units row; the protocol export picks the saved calibrations to include.
 
 ## Plots
 
