@@ -97,6 +97,48 @@ raw data + time ──> apply journal (in order) ──> evaluate formulas (depe
 - Values are never rounded in storage or computation. Rounding happens only at display time, by
   significant digits (e.g. `.6g`).
 
+## Calibration and analysis
+
+Calibrations and analyses read the working data; they never change it and are not journal operations.
+Time ranges are half-open, `t1 <= t < t2`, as for journal operations and `between`; no range means the whole
+record.
+
+**Calibration** (`grad.core.calibration.fit`) is an ordinary least squares fit (statsmodels OLS) of a target
+parameter on one or more regressors, with or without an intercept.
+
+- Rows with NaN or ±inf in any used column are left out and counted (`n_used`, `n_dropped`). Since ±inf
+  usually means a formula divided by zero, a fit that dropped such rows carries a warning saying so.
+- A fit is refused with an error, rather than returning meaningless numbers, when: a name is unknown or
+  repeated, or the target is also a regressor; the range has no samples; there are no more usable rows than
+  coefficients; regressors (with the intercept, if any) are exactly collinear; the target is constant.
+  Every number in a result is therefore finite, which project.json requires.
+- The result holds the inputs (target, regressors, intercept flag, range), each coefficient with its standard
+  error and 95% confidence interval, R² and adjusted R², the residual standard deviation, the largest absolute
+  residual, also as a percentage of the target's range over the used rows (the reduced error), the condition
+  number, the VIF of each regressor when there are two or more, `n_used` and `n_dropped`, warnings, the time
+  of the fit and its provenance: the journal length and the source files at fit time. A result is a snapshot;
+  later edits to the journal or formulas do not change it.
+- With an intercept, R² is measured around the mean of the target. Without one, it is measured around zero
+  (the statsmodels and Excel LINEST convention), so the two are not comparable; the result says which.
+- The condition number is that of the design matrix with each column scaled to unit length, so it does not
+  depend on units (load in N or kN gives the same number). VIF is computed from the regressors with their
+  means removed (the standard VIF), with or without an intercept.
+- Warnings: condition number above 1e3 or any VIF above 10 means multicollinearity; fewer than 10 used rows
+  means too few points. Warnings never stop a fit.
+- The equation is written as formula text (names quoted as formulas quote them, numbers by significant
+  digits, never fixed decimals), so a calibration can become a derived parameter without retyping it.
+
+**Analysis** (`grad.core.analysis`):
+
+- `range_stats`: min, max, mean, standard deviation (ddof = 1, stated in the result), RMS and the number of
+  values over a range. Every sample weighs the same, whatever the time step. NaN values are ignored and
+  counted; a range without samples or without values is an error.
+- `spectrum`: single-sided amplitude spectrum by FFT (one window over the whole range) or Welch (averaged
+  windowed segments), with window and detrending choices. Amplitudes are corrected for the window's coherent
+  gain, so a sine of amplitude A peaks at about A with either method. The sample rate comes from project
+  metadata; an unknown sample rate, NaN in the range, or time steps in the range that do not match 1/fs (a gap,
+  a repeated sample, a wrong sample rate) are errors.
+
 ## Project file `.gradproj`
 
 A ZIP archive (stored, no compression; parquet is already compressed) containing:
@@ -107,6 +149,8 @@ A ZIP archive (stored, no compression; parquet is already compressed) containing
   instead of being dropped, because skipping an operation would silently change the data.
   `formulas` maps each derived parameter to its formula text; a legacy (untranslated v1) formula is stored
   as `{"legacy": "<v1 text>"}` so the flag survives saving.
+  `calibrations` is a list of calibration results in their JSON form. A damaged entry makes the file
+  unreadable; fields this version does not know are kept and written back.
 
 Opening a project reads both entries and runs the pipeline. `schema_version` allows forward migrations.
 CSV is used only for import and export, never as the project format.
