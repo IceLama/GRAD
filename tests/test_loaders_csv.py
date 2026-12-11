@@ -108,6 +108,7 @@ def test_hms_time_with_milliseconds(tmp_path: Path) -> None:
     assert project.parameters["Время"].unit == "s"
     assert project.meta.sample_rate_hz == 8.0
     assert project.meta.time_origin is None
+    assert project.meta.clock_time is True
 
 
 @pytest.mark.parametrize("encoding", ["cp1251", "cp866", "koi8-r"])
@@ -250,10 +251,18 @@ def test_datetime_time_column_sets_the_time_origin(tmp_path: Path) -> None:
     assert project.meta.time_origin == datetime(2026, 5, 1)
     assert project.meta.sample_rate_hz == 4.0
     assert project.parameters["Дата и время"].unit == "s"
+    assert project.meta.clock_time is True
 
     saved = tmp_path / "d.gradproj"
     fileformat.save(project, saved)
     assert fileformat.load(saved).meta.time_origin == datetime(2026, 5, 1)
+    assert fileformat.load(saved).meta.clock_time is True
+
+
+def test_seconds_and_missing_time_are_not_clock_time(tmp_path: Path) -> None:
+    path = write(tmp_path, "s.csv", "t;x\n0;1\n0.5;2\n")
+    assert load_csv(path, CsvOptions(time_column="t")).meta.clock_time is False
+    assert load_csv(path, CsvOptions(sample_rate_hz=2.0)).meta.clock_time is False
 
 
 def test_bad_time_values_fail_load_whatever_the_policy(tmp_path: Path) -> None:

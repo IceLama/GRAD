@@ -58,7 +58,17 @@ def _frozen_extra(extra: Mapping[str, Any], known: frozenset[str], owner: str) -
 #: Keys of a parameter entry and of `meta` in project.json that the dataclasses below own.
 PARAMETER_KEYS: frozenset[str] = frozenset({"name", "unit", "description", "source"})
 META_KEYS: frozenset[str] = frozenset(
-    {"title", "created", "modified", "sample_rate_hz", "time_column", "time_origin", "source_files", "notes"}
+    {
+        "title",
+        "created",
+        "modified",
+        "sample_rate_hz",
+        "time_column",
+        "time_origin",
+        "clock_time",
+        "source_files",
+        "notes",
+    }
 )
 
 
@@ -118,6 +128,11 @@ class ProjectMeta:
     Loaders set it for date-and-time columns, whose values become seconds since midnight of the first
     sample's date; it is that midnight. A naive datetime means local clock time with an unknown time zone.
     """
+    clock_time: bool = False
+    """True if the time column holds clock time (seconds since midnight), so plots can show the time of day.
+
+    Loaders set it for `HH:MM:SS` and date-and-time columns. It needs a time column.
+    """
     source_files: tuple[str, ...] = ()
     notes: str = ""
     extra: Mapping[str, Any] = field(default_factory=dict, hash=False)
@@ -143,6 +158,10 @@ class ProjectMeta:
             raise ProjectValidationError(f"Time column must be a non-empty string, got {self.time_column!r}.")
         if self.time_origin is not None and not isinstance(self.time_origin, datetime):
             raise ProjectValidationError(f"Time origin must be a datetime, got {self.time_origin!r}.")
+        if not isinstance(self.clock_time, bool):
+            raise ProjectValidationError(f"Clock time must be true or false, got {self.clock_time!r}.")
+        if self.clock_time and self.time_column is None:
+            raise ProjectValidationError("Time can only be clock time when the project has a time column.")
 
         if isinstance(self.source_files, str) or not all(isinstance(f, str) for f in self.source_files):
             raise ProjectValidationError("Source files must be a sequence of strings.")
@@ -514,6 +533,24 @@ class Project:
             raise ProjectValidationError(f"Expected a journal operation, got {op!r}.")
         resolved = pipeline.try_append(self, op)
         self._journal.append(resolved)
+        self._redo.clear()
+        self._changed(ProjectChange.JOURNAL)
+        return resolved
+
+    def apply_all(self, ops: Sequence[Operation]) -> tuple[Operation, ...]:
+        """Append `ops` in order, as one change, and return them as stored.
+
+        Either every operation is appended or, if any of them cannot be applied (`OperationError`), none is
+        and the project is left as it was. Each one is an ordinary journal entry, so Undo takes them back one
+        at a time. An empty `ops` changes nothing.
+        """
+        for op in ops:
+            if not isinstance(op, Operation):
+                raise ProjectValidationError(f"Expected a journal operation, got {op!r}.")
+        resolved = pipeline.try_extend(self, ops)
+        if not resolved:
+            return ()
+        self._journal.extend(resolved)
         self._redo.clear()
         self._changed(ProjectChange.JOURNAL)
         return resolved

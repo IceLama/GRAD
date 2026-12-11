@@ -444,6 +444,7 @@ def build_project(
     sample_rate_hz: float | None,
     time_column: str | None = None,
     time_origin: datetime | None = None,
+    clock_time: bool = False,
     units: Mapping[str, str] | None = None,
     descriptions: Mapping[str, str] | None = None,
 ) -> Project:
@@ -462,6 +463,7 @@ def build_project(
         sample_rate_hz=sample_rate_hz,
         time_column=time_column,
         time_origin=time_origin,
+        clock_time=clock_time,
         source_files=tuple(os.fspath(p.absolute()) for p in sources),
     )
     return Project(raw, meta, parameters)

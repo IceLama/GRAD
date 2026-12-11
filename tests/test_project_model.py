@@ -8,9 +8,10 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from grad.core import errors
+from grad.core.calibration import Provenance, fit
 from grad.core.errors import GradError
 from grad.core.loaders.csv import CsvOptions
-from grad.core.operations import CutRange, ShiftSamples
+from grad.core.operations import CutRange, ShiftSamples, ZeroOffset
 from grad.core.project import Project, ProjectMeta
 from grad.ui import strings
 from grad.ui.project_model import ERROR_KINDS, ProjectModel, UserMessage, user_message
@@ -259,9 +260,51 @@ def test_refused_operation_leaves_the_journal(
     assert "нет такого" in recorder.messages[0].detail
 
 
+def test_apply_all_is_one_change_or_none(
+    model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory"
+) -> None:
+    model.open(gradproj_factory())
+    recorder.clear()
+    ops = [ZeroOffset("Мост 1.T", 0.0, 1.0), ZeroOffset("bridge 2 (raw).v", 0.0, 1.0)]
+
+    assert model.apply_all(ops)
+    assert recorder.events == ["journal", "data", "dirty"]
+    assert len(model.journal_entries()) == 2
+
+    recorder.clear()
+    assert not model.apply_all([ZeroOffset("Мост 1.T", 0.0, 1.0), ZeroOffset("нет такого", 0.0, 1.0)])
+    assert len(model.journal_entries()) == 2
+    assert recorder.events == []
+    assert [m.title for m in recorder.messages] == [strings.ERROR_APPLY]
+    assert "нет такого" in recorder.messages[0].detail
+
+
+def test_calibration_changes_are_signalled(
+    model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory"
+) -> None:
+    model.open(gradproj_factory())
+    project, working = model.project, model.working()
+    assert project is not None and working is not None
+    changes: list[str] = []
+    model.calibrations_changed.connect(lambda: changes.append("calibrations"))
+    recorder.clear()
+    result = fit(working, "Мост 1.T", ["bridge 2 (raw).v"], provenance=Provenance.of(project))
+
+    project.add_calibration(result)
+    assert changes == ["calibrations"]
+    assert recorder.events == ["dirty"]  # the working data does not depend on calibrations
+    project.remove_calibration(0)
+    assert changes == ["calibrations", "calibrations"]
+
+    model.close()
+    assert changes == ["calibrations", "calibrations"]
+
+
 def test_methods_need_a_project(model: ProjectModel) -> None:
     with pytest.raises(RuntimeError, match="No project"):
         model.apply(CutRange(0.0, 1.0))
+    with pytest.raises(RuntimeError, match="No project"):
+        model.apply_all([CutRange(0.0, 1.0)])
     with pytest.raises(RuntimeError, match="No project"):
         model.save_as("x.gradproj")
 

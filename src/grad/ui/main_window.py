@@ -2,6 +2,7 @@
 
 import os
 import platform
+from collections.abc import Sequence
 from dataclasses import replace
 from enum import Enum
 from pathlib import Path
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QStyle,
+    QTabBar,
     QTabWidget,
     QWidget,
 )
@@ -30,6 +32,9 @@ from grad.ui import strings
 from grad.ui.icons import icon
 from grad.ui.panels.parameter_list import ParameterPanel, ParameterRow
 from grad.ui.panels.processing_log import ProcessingLogPanel
+from grad.ui.plots.spectrum import SpectrumPlot
+from grad.ui.plots.time_plot import TimePlot
+from grad.ui.plots.xy_plot import XYPlot
 from grad.ui.project_model import ProjectModel, UserMessage
 from grad.ui.settings import RecentFiles
 
@@ -39,6 +44,8 @@ FOLDER_KEY = "window/last_folder"
 SAMPLE_RATE_KEY = "import/sample_rate_hz"
 #: Lower-case column names taken for time when a CSV is loaded, unless the user picks another.
 TIME_COLUMN_NAMES = ("time", "время", "t", "время, с", "time, s", "t, s", "t, с")
+
+type PlotWidget = TimePlot | XYPlot | SpectrumPlot
 
 
 class SaveChoice(Enum):
@@ -65,6 +72,9 @@ class MainWindow(QMainWindow):
         self._settings = settings
         self._recent = RecentFiles(settings)
         self._log_dir = log_dir
+        self._plot_numbers = {TimePlot: 0, XYPlot: 0}
+        self.calibration_range: tuple[float, float] | None = None
+        """The last range a time plot sent to calibration, for the calibration panel."""
         self.resize(1200, 760)
 
         self._create_actions()
@@ -136,6 +146,16 @@ class MainWindow(QMainWindow):
         self.action_open_log_folder = self._action(strings.ACTION_OPEN_LOG_FOLDER, self.open_log_folder)
         self.action_open_log_folder.setEnabled(self._log_dir is not None)
 
+        self.action_new_time_plot = self._action(
+            strings.ACTION_NEW_TIME_PLOT, self.new_time_plot, shortcut=QKeySequence("Ctrl+T")
+        )
+        self.action_new_xy_plot = self._action(
+            strings.ACTION_NEW_XY_PLOT, self.new_xy_plot, shortcut=QKeySequence("Ctrl+Shift+T")
+        )
+        self.action_close_plot = self._action(
+            strings.ACTION_CLOSE_PLOT, self.close_current_plot, shortcut=QKeySequence(key.Close)
+        )
+
     def _theme_icon(self, name: QIcon.ThemeIcon, fallback: QStyle.StandardPixmap) -> QIcon:
         themed = QIcon.fromTheme(name)
         return themed if not themed.isNull() else self.style().standardIcon(fallback)
@@ -159,6 +179,12 @@ class MainWindow(QMainWindow):
         self.edit_menu.addAction(self.action_undo)
         self.edit_menu.addAction(self.action_redo)
 
+        self.plots_menu = menu_bar.addMenu(strings.MENU_PLOTS)
+        self.plots_menu.addAction(self.action_new_time_plot)
+        self.plots_menu.addAction(self.action_new_xy_plot)
+        self.plots_menu.addSeparator()
+        self.plots_menu.addAction(self.action_close_plot)
+
         self.help_menu = menu_bar.addMenu(strings.MENU_HELP)
         self.help_menu.addAction(self.action_about)
         self.help_menu.addAction(self.action_open_log_folder)
@@ -166,11 +192,16 @@ class MainWindow(QMainWindow):
     def _create_central(self) -> None:
         self.plot_tabs = QTabWidget()
         self.plot_tabs.setDocumentMode(True)
+        self.plot_tabs.setTabsClosable(True)
+        self.plot_tabs.setMovable(True)
+        self.plot_tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.plot_tabs.tabCloseRequested.connect(self.close_plot)
+        self.plot_tabs.currentChanged.connect(self._update_plot_actions)
         self.plots_placeholder = QLabel()
         self.plots_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.plots_placeholder.setWordWrap(True)
         self.plots_placeholder.setEnabled(False)
-        self.plot_tabs.addTab(self.plots_placeholder, strings.PLOTS_TAB)
+        self._show_placeholder(True)
         self.setCentralWidget(self.plot_tabs)
 
     def _create_docks(self) -> None:
@@ -201,9 +232,12 @@ class MainWindow(QMainWindow):
         has_project = self.model.has_project
         for action in (self.action_save, self.action_save_as, self.action_export):
             action.setEnabled(has_project)
-        self.plots_placeholder.setText(
-            strings.PLOTS_PLACEHOLDER if has_project else strings.NO_PROJECT_PLACEHOLDER
-        )
+        self._close_all_plots()
+        self._plot_numbers = dict.fromkeys(self._plot_numbers, 0)
+        self.calibration_range = None
+        if has_project:
+            self.new_time_plot()
+        self._update_plot_actions()
         self.parameter_panel.filter_edit.clear()
         self.parameter_panel.select_names(())
         self._update_title()
@@ -241,6 +275,101 @@ class MainWindow(QMainWindow):
             )
             for param in project.parameters.values()
         )
+
+    # --- plots --------------------------------------------------------------------------------------
+
+    def plots(self) -> list[PlotWidget]:
+        """The open plot tabs, in tab order."""
+        widgets = (self.plot_tabs.widget(index) for index in range(self.plot_tabs.count()))
+        return [widget for widget in widgets if isinstance(widget, TimePlot | XYPlot | SpectrumPlot)]
+
+    def new_time_plot(self) -> TimePlot | None:
+        """Open an empty time plot tab; parameters are dropped onto it from the parameter list."""
+        if not self.model.has_project:
+            return None
+        plot = TimePlot(self.model)
+        plot.spectrum_requested.connect(self.open_spectrum)
+        plot.calibration_range_requested.connect(self._on_calibration_range)
+        self._add_plot(plot, strings.TIME_PLOT_TAB.format(self._next_number(TimePlot)))
+        return plot
+
+    def new_xy_plot(self) -> XYPlot | None:
+        if not self.model.has_project:
+            return None
+        plot = XYPlot(self.model)
+        self._add_plot(plot, strings.XY_PLOT_TAB.format(self._next_number(XYPlot)))
+        return plot
+
+    def open_spectrum(self, names: Sequence[str], t_range: tuple[float, float]) -> SpectrumPlot:
+        """Open a spectrum tab for `names` over `t_range` (from a time plot's selected range)."""
+        plot = SpectrumPlot(self.model, names, t_range)
+        self._add_plot(plot, strings.SPECTRUM_TAB.format(", ".join(names)))
+        return plot
+
+    def close_plot(self, index: int) -> None:
+        widget = self.plot_tabs.widget(index)
+        if not isinstance(widget, TimePlot | XYPlot | SpectrumPlot):
+            return
+        self.plot_tabs.removeTab(index)
+        widget.detach()
+        widget.deleteLater()
+        if not self.plots():
+            self._show_placeholder(True)
+        self._update_plot_actions()
+
+    def close_current_plot(self) -> None:
+        self.close_plot(self.plot_tabs.currentIndex())
+
+    def _close_all_plots(self) -> None:
+        for index in reversed(range(self.plot_tabs.count())):
+            self.close_plot(index)
+        self._show_placeholder(True)
+
+    def _next_number(self, kind: type[TimePlot] | type[XYPlot]) -> int:
+        self._plot_numbers[kind] += 1
+        return self._plot_numbers[kind]
+
+    def _add_plot(self, plot: PlotWidget, title: str) -> None:
+        plot.export_folder = self._last_folder()
+        plot.status_message.connect(self._show_status)
+        plot.message.connect(self.show_user_message)
+        self._show_placeholder(False)
+        index = self.plot_tabs.addTab(plot, title)
+        self.plot_tabs.setTabToolTip(index, title)
+        self.plot_tabs.setCurrentIndex(index)
+        self._update_plot_actions()
+
+    def _show_placeholder(self, show: bool) -> None:
+        """Show the hint tab (no project, or no plots open), which cannot be closed, or take it away."""
+        index = self.plot_tabs.indexOf(self.plots_placeholder)
+        if not show:
+            if index >= 0:
+                self.plot_tabs.removeTab(index)
+            return
+        self.plots_placeholder.setText(
+            strings.PLOTS_PLACEHOLDER if self.model.has_project else strings.NO_PROJECT_PLACEHOLDER
+        )
+        if index < 0:
+            index = self.plot_tabs.addTab(self.plots_placeholder, strings.PLOTS_TAB)
+            tab_bar = self.plot_tabs.tabBar()
+            for side in (QTabBar.ButtonPosition.LeftSide, QTabBar.ButtonPosition.RightSide):
+                button = tab_bar.tabButton(index, side)
+                if button is not None:
+                    button.hide()
+                    tab_bar.setTabButton(index, side, None)
+
+    def _update_plot_actions(self) -> None:
+        has_project = self.model.has_project
+        self.action_new_time_plot.setEnabled(has_project)
+        self.action_new_xy_plot.setEnabled(has_project)
+        current = self.plot_tabs.currentWidget()
+        self.action_close_plot.setEnabled(isinstance(current, TimePlot | XYPlot | SpectrumPlot))
+
+    def _on_calibration_range(self, start: float, end: float) -> None:
+        self.calibration_range = (start, end)
+
+    def _show_status(self, text: str) -> None:
+        self.statusBar().showMessage(text, strings.STATUS_TIMEOUT_MS)
 
     def show_user_message(self, message: UserMessage) -> None:
         """Show a core error without blocking: the action that failed has already been refused."""

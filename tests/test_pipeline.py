@@ -377,3 +377,17 @@ def test_loaded_project_with_a_cycle_still_computes() -> None:
     working = compute(project)
     assert working.df["c"].tolist() == [1.0, 2.0]
     assert working.formula_errors["a"].cycle == ("a", "b", "a")  # type: ignore[attr-defined]
+
+
+def test_try_extend_resolves_in_order_without_changing_the_project() -> None:
+    project = Project(
+        pd.DataFrame({"t": [0.0, 1.0, 2.0, 3.0], "Мост 1.T": [1.0, 2.0, 3.0, 10.0]}),
+        ProjectMeta(time_column="t"),
+        dirty=False,
+    )
+    ops = pipeline.try_extend(project, [Crop(0.0, 3.0), ZeroOffset("Мост 1.T", 0.0, 10.0)])
+    assert ops == (Crop(0.0, 3.0), ZeroOffset("Мост 1.T", 0.0, 10.0, value=2.0))
+    assert pipeline.try_extend(project, []) == ()
+    assert project.journal == () and not project.dirty
+    with pytest.raises(OperationError, match="Journal operation 1 of 2 \\(crop\\)"):
+        pipeline.try_extend(project, [Crop(5.0, 6.0), ZeroOffset("Мост 1.T", 0.0, 1.0)])

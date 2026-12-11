@@ -110,6 +110,7 @@ def _meta_to_json(meta: ProjectMeta) -> dict[str, Any]:
         "sample_rate_hz": meta.sample_rate_hz,
         "time_column": meta.time_column,
         "time_origin": meta.time_origin.isoformat() if meta.time_origin is not None else None,
+        "clock_time": meta.clock_time,
         "source_files": list(meta.source_files),
         "notes": meta.notes,
         **meta.extra,
@@ -236,7 +237,7 @@ def _get[T](obj: dict[str, Any], key: str, kind: type[T], source: Path) -> T:
     return value
 
 
-_JSON_TYPE_NAMES: dict[type, str] = {dict: "object", list: "array", str: "string"}
+_JSON_TYPE_NAMES: dict[type, str] = {dict: "object", list: "array", str: "string", bool: "boolean"}
 
 
 def _parse_datetime(obj: dict[str, Any], key: str, source: Path) -> datetime:
@@ -263,6 +264,8 @@ def _meta_from_json(obj: dict[str, Any], source: Path) -> ProjectMeta:
         sample_rate_hz=obj.get("sample_rate_hz"),
         time_column=obj.get("time_column"),
         time_origin=_parse_optional_datetime(obj, "time_origin", source),
+        # Files written before this key existed hold seconds.
+        clock_time=_get(obj, "clock_time", bool, source) if "clock_time" in obj else False,
         source_files=tuple(_get(obj, "source_files", list, source)) if "source_files" in obj else (),
         notes=obj.get("notes", defaults.notes),
         extra={k: v for k, v in obj.items() if k not in META_KEYS},

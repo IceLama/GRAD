@@ -206,6 +206,26 @@ def test_file_without_time_origin_opens(tmp_path: Path) -> None:
     assert load(path).meta.time_origin is None
 
 
+def test_clock_time_round_trip(tmp_path: Path) -> None:
+    project = make_project()
+    project.update_meta(clock_time=True)
+    save(project, tmp_path / "p.gradproj")
+    assert load(tmp_path / "p.gradproj").meta.clock_time is True
+    assert json.loads(read_entries(tmp_path / "p.gradproj")[JSON_ENTRY])["meta"]["clock_time"] is True
+
+
+def test_file_without_clock_time_opens_as_seconds(tmp_path: Path) -> None:
+    # Files written before the key existed hold seconds.
+    path = tmp_path / "p.gradproj"
+    project = make_project()
+    project.update_meta(clock_time=True)
+    save(project, path)
+    edit_json(path, lambda d: d["meta"].pop("clock_time"))
+    loaded = load(path)
+    assert loaded.meta.clock_time is False
+    assert "clock_time" not in loaded.meta.extra
+
+
 def test_save_marks_clean_and_updates_modified(tmp_path: Path) -> None:
     # Start from a fixed past time: the system clock may not advance between creating and saving the
     # project (its resolution on Windows is coarse), so comparing two `now()` readings would be flaky.
@@ -549,6 +569,9 @@ def test_bad_json(tmp_path: Path, content: bytes) -> None:
         (lambda d: d["meta"].update(created="2026-01-01T10:00:00"), "time zone"),
         (lambda d: d["meta"].update(time_origin="позавчера"), "ISO 8601"),
         (lambda d: d["meta"].update(time_origin=20260501), "'time_origin' must be a JSON string"),
+        (lambda d: d["meta"].update(clock_time="да"), "'clock_time' must be a JSON boolean"),
+        (lambda d: d["meta"].update(clock_time=1), "'clock_time' must be a JSON boolean"),
+        (lambda d: d["meta"].update(clock_time=True, time_column=None), "clock time"),
         (lambda d: d["meta"].update(sample_rate_hz=-1), "Sample rate"),
         (lambda d: d["parameters"].append({"name": "призрак"}), "neither raw columns"),
         (lambda d: d["parameters"].append(dict(d["parameters"][0])), "listed twice"),
