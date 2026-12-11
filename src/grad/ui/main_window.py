@@ -1,9 +1,8 @@
-"""The GRAD main window: parameter list, plot tabs, processing log, menus."""
+"""The GRAD main window: parameter list, plot and calibration tabs, processing log, formulas, menus."""
 
 import os
 import platform
 from collections.abc import Sequence
-from dataclasses import replace
 from enum import Enum
 from pathlib import Path
 
@@ -11,9 +10,9 @@ import PySide6
 from PySide6.QtCore import QSettings, Qt, QUrl, qVersion
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
     QDockWidget,
     QFileDialog,
-    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
@@ -25,27 +24,35 @@ from PySide6.QtWidgets import (
 )
 
 from grad import __version__
+from grad.core.analysis import TimeRange
+from grad.core.calibration import format_equation
 from grad.core.fileformat import FILE_SUFFIX
-from grad.core.loaders.base import ColumnKind, PreviewResult
-from grad.core.loaders.csv import CsvOptions
+from grad.core.operations import ShiftSamples
+from grad.core.project import ParameterSource, Project
 from grad.ui import strings
+from grad.ui.dialogs.export_dialog import ExportDialog, ExportOptions, ProtocolDialog, ProtocolOptions
+from grad.ui.dialogs.import_wizard import ImportWizard
+from grad.ui.dialogs.shift_dialog import ShiftDialog
 from grad.ui.icons import icon
+from grad.ui.panels.calibration_panel import CalibrationPanel
+from grad.ui.panels.formulas_panel import FormulasPanel
 from grad.ui.panels.parameter_list import ParameterPanel, ParameterRow
 from grad.ui.panels.processing_log import ProcessingLogPanel
 from grad.ui.plots.spectrum import SpectrumPlot
 from grad.ui.plots.time_plot import TimePlot
 from grad.ui.plots.xy_plot import XYPlot
 from grad.ui.project_model import ProjectModel, UserMessage
+from grad.ui.protocol import protocol_calibrations, protocol_text
 from grad.ui.settings import RecentFiles
 
 GEOMETRY_KEY = "window/geometry"
 STATE_KEY = "window/state"
 FOLDER_KEY = "window/last_folder"
-SAMPLE_RATE_KEY = "import/sample_rate_hz"
-#: Lower-case column names taken for time when a CSV is loaded, unless the user picks another.
-TIME_COLUMN_NAMES = ("time", "время", "t", "время, с", "time, s", "t, s", "t, с")
+PROTOCOL_SUFFIX = ".html"
 
 type PlotWidget = TimePlot | XYPlot | SpectrumPlot
+type TabWidget = TimePlot | XYPlot | SpectrumPlot | CalibrationPanel
+_TAB_TYPES = (TimePlot, XYPlot, SpectrumPlot, CalibrationPanel)
 
 
 class SaveChoice(Enum):
@@ -129,6 +136,7 @@ class MainWindow(QMainWindow):
         self.action_export = self._action(
             strings.ACTION_EXPORT, self.export, shortcut=QKeySequence("Ctrl+E"), icon_name="export"
         )
+        self.action_export_protocol = self._action(strings.ACTION_EXPORT_PROTOCOL, self.export_protocol)
         self.action_quit = self._action(strings.ACTION_QUIT, self.close, shortcut=QKeySequence("Ctrl+Q"))
         self.action_quit.setMenuRole(QAction.MenuRole.QuitRole)
 
@@ -156,6 +164,13 @@ class MainWindow(QMainWindow):
             strings.ACTION_CLOSE_PLOT, self.close_current_plot, shortcut=QKeySequence(key.Close)
         )
 
+        self.action_shift = self._action(strings.ACTION_SHIFT, self.shift_selected)
+        self.action_shift.setStatusTip(strings.ACTION_SHIFT_TIP)
+        self.action_calibration = self._action(
+            strings.ACTION_CALIBRATION, self.open_calibration, shortcut=QKeySequence("Ctrl+K")
+        )
+        self.action_calibration.setStatusTip(strings.ACTION_CALIBRATION_TIP)
+
     def _theme_icon(self, name: QIcon.ThemeIcon, fallback: QStyle.StandardPixmap) -> QIcon:
         themed = QIcon.fromTheme(name)
         return themed if not themed.isNull() else self.style().standardIcon(fallback)
@@ -172,6 +187,7 @@ class MainWindow(QMainWindow):
         self.file_menu.addAction(self.action_save_as)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.action_export)
+        self.file_menu.addAction(self.action_export_protocol)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.action_quit)
 
@@ -179,11 +195,17 @@ class MainWindow(QMainWindow):
         self.edit_menu.addAction(self.action_undo)
         self.edit_menu.addAction(self.action_redo)
 
+        self.data_menu = menu_bar.addMenu(strings.MENU_DATA)
+        self.data_menu.addAction(self.action_shift)
+
         self.plots_menu = menu_bar.addMenu(strings.MENU_PLOTS)
         self.plots_menu.addAction(self.action_new_time_plot)
         self.plots_menu.addAction(self.action_new_xy_plot)
         self.plots_menu.addSeparator()
         self.plots_menu.addAction(self.action_close_plot)
+
+        self.analysis_menu = menu_bar.addMenu(strings.MENU_ANALYSIS)
+        self.analysis_menu.addAction(self.action_calibration)
 
         self.help_menu = menu_bar.addMenu(strings.MENU_HELP)
         self.help_menu.addAction(self.action_about)
@@ -224,13 +246,31 @@ class MainWindow(QMainWindow):
         self.log_dock.setWidget(self.log_panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.log_dock)
 
+        self.formulas_panel = FormulasPanel(self.model)
+        self.formulas_dock = QDockWidget(strings.DOCK_FORMULAS, self)
+        self.formulas_dock.setObjectName("formulas")
+        self.formulas_dock.setFeatures(features)
+        self.formulas_dock.setWidget(self.formulas_panel)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.formulas_dock)
+
+        self.parameter_panel.view.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.parameter_panel.view.addAction(self.action_shift)
+
         self.resizeDocks([self.parameter_dock, self.log_dock], [320, 300], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.formulas_dock], [220], Qt.Orientation.Vertical)
 
     # --- reacting to the model ----------------------------------------------------------------------
 
     def _on_project_changed(self) -> None:
         has_project = self.model.has_project
-        for action in (self.action_save, self.action_save_as, self.action_export):
+        for action in (
+            self.action_save,
+            self.action_save_as,
+            self.action_export,
+            self.action_export_protocol,
+            self.action_shift,
+            self.action_calibration,
+        ):
             action.setEnabled(has_project)
         self._close_all_plots()
         self._plot_numbers = dict.fromkeys(self._plot_numbers, 0)
@@ -283,6 +323,31 @@ class MainWindow(QMainWindow):
         widgets = (self.plot_tabs.widget(index) for index in range(self.plot_tabs.count()))
         return [widget for widget in widgets if isinstance(widget, TimePlot | XYPlot | SpectrumPlot)]
 
+    def calibration_panel(self) -> CalibrationPanel | None:
+        """The calibration tab, if it is open."""
+        widgets = (self.plot_tabs.widget(index) for index in range(self.plot_tabs.count()))
+        return next((widget for widget in widgets if isinstance(widget, CalibrationPanel)), None)
+
+    def open_calibration(self) -> CalibrationPanel | None:
+        """Show the calibration tab, opening it if needed (one per window)."""
+        if not self.model.has_project:
+            return None
+        panel = self.calibration_panel()
+        if panel is None:
+            panel = CalibrationPanel(self.model, range_source=self.plot_selection)
+            self._add_plot(panel, strings.CALIBRATION_TAB)
+        else:
+            self.plot_tabs.setCurrentWidget(panel)
+        return panel
+
+    def plot_selection(self) -> TimeRange | None:
+        """The range selected on a time plot (the current tab first), else the last sent to calibration."""
+        current = self.plot_tabs.currentWidget()
+        plots = [p for p in self.plots() if isinstance(p, TimePlot)]
+        if isinstance(current, TimePlot):
+            plots.insert(0, current)
+        return next((p.selected_range for p in plots if p.selected_range is not None), self.calibration_range)
+
     def new_time_plot(self) -> TimePlot | None:
         """Open an empty time plot tab; parameters are dropped onto it from the parameter list."""
         if not self.model.has_project:
@@ -308,12 +373,12 @@ class MainWindow(QMainWindow):
 
     def close_plot(self, index: int) -> None:
         widget = self.plot_tabs.widget(index)
-        if not isinstance(widget, TimePlot | XYPlot | SpectrumPlot):
+        if not isinstance(widget, _TAB_TYPES):
             return
         self.plot_tabs.removeTab(index)
         widget.detach()
         widget.deleteLater()
-        if not self.plots():
+        if self.plot_tabs.count() == 0:
             self._show_placeholder(True)
         self._update_plot_actions()
 
@@ -329,7 +394,7 @@ class MainWindow(QMainWindow):
         self._plot_numbers[kind] += 1
         return self._plot_numbers[kind]
 
-    def _add_plot(self, plot: PlotWidget, title: str) -> None:
+    def _add_plot(self, plot: TabWidget, title: str) -> None:
         plot.export_folder = self._last_folder()
         plot.status_message.connect(self._show_status)
         plot.message.connect(self.show_user_message)
@@ -363,10 +428,14 @@ class MainWindow(QMainWindow):
         self.action_new_time_plot.setEnabled(has_project)
         self.action_new_xy_plot.setEnabled(has_project)
         current = self.plot_tabs.currentWidget()
-        self.action_close_plot.setEnabled(isinstance(current, TimePlot | XYPlot | SpectrumPlot))
+        self.action_close_plot.setEnabled(isinstance(current, _TAB_TYPES))
 
     def _on_calibration_range(self, start: float, end: float) -> None:
+        """A time plot sent its selected range to calibration: show it in the calibration tab."""
         self.calibration_range = (start, end)
+        panel = self.open_calibration()
+        if panel is not None:
+            panel.set_range((start, end))
 
     def _show_status(self, text: str) -> None:
         self.statusBar().showMessage(text, strings.STATUS_TIMEOUT_MS)
@@ -386,17 +455,13 @@ class MainWindow(QMainWindow):
     # --- file actions -------------------------------------------------------------------------------
 
     def new_from_files(self) -> bool:
-        """Ask for a CSV file and its time base, then make a new project from it."""
-        path = self._ask_data_path()
-        if path is None:
+        """Make a new project with the import wizard; it replaces the current one after asking to save
+        changes."""
+        project = self._run_import_wizard()
+        if project is None or not self._confirm_discard():
             return False
-        preview = self.model.preview_csv(path, CsvOptions())
-        if preview is None:
-            return False
-        options = self._ask_time_base(path, preview)
-        if options is None or not self._confirm_discard():
-            return False
-        return self.model.load_csv(path, options)
+        self.model.set_project(project, None)
+        return True
 
     def open_project(self) -> bool:
         path = self._ask_open_project_path()
@@ -451,16 +516,74 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(strings.STATUS_SAVED.format(path.name), strings.STATUS_TIMEOUT_MS)
 
     def export(self) -> bool:
-        """Export the selected parameters (all of them if none is selected) to a CSV file."""
+        """Export parameters to a CSV file: the export dialog starts with the selected ones (all if none)."""
         if not self.model.has_project:
+            return False
+        options = self._ask_export_options()
+        if options is None:
             return False
         path = self._ask_export_path()
         if path is None:
             return False
-        if not self.model.export_csv(path, self.parameter_panel.selected_names() or None):
+        if not self.model.export_csv(
+            path,
+            options.parameters,
+            delimiter=options.delimiter,
+            decimal=options.decimal,
+            t_range=options.t_range,
+            units_row=options.units_row,
+        ):
             return False
         self._remember_folder(path)
         self.statusBar().showMessage(strings.STATUS_EXPORTED.format(path.name), strings.STATUS_TIMEOUT_MS)
+        return True
+
+    def export_protocol(self) -> bool:
+        """Write the calibration protocol (HTML) with the saved calibrations the user picks."""
+        project = self.model.project
+        if project is None:
+            return False
+        options = self._ask_protocol_options()
+        if options is None:
+            return False
+        path = self._ask_protocol_path()
+        if path is None:
+            return False
+        working = self.model.working()
+        results = [project.calibrations[i] for i in options.calibrations]
+        items = protocol_calibrations(project, working, results) if working is not None else []
+        if not self.model.export_protocol(path, items, protocol_text(), sig=options.sig):
+            return False
+        self._remember_folder(path)
+        self.statusBar().showMessage(strings.STATUS_PROTOCOL.format(path.name), strings.STATUS_TIMEOUT_MS)
+        return True
+
+    # --- data ---------------------------------------------------------------------------------------
+
+    def shift_selected(self) -> bool:
+        """Shift the raw parameters selected in the list by a number of samples the user gives."""
+        project = self.model.project
+        if project is None:
+            return False
+        selected = self.parameter_panel.selected_names()
+        names = [
+            name
+            for name in selected
+            if name != project.meta.time_column
+            and name in project.parameters
+            and project.parameters[name].source is ParameterSource.RAW
+        ]
+        skipped = [name for name in selected if name not in names]
+        if not names:
+            self._inform(QMessageBox.Icon.Information, strings.SHIFT_NOTHING_SELECTED)
+            return False
+        samples = self._ask_shift(names)
+        if samples is None:
+            return False
+        if not self.model.apply(ShiftSamples(tuple(names), samples)):
+            return False
+        if skipped:
+            self._show_status(strings.SHIFT_SKIPPED.format(", ".join(skipped)))
         return True
 
     def undo(self) -> None:
@@ -595,16 +718,6 @@ class MainWindow(QMainWindow):
         path = Path(name)
         return path if path.suffix.lower() == FILE_SUFFIX else path.with_name(path.name + FILE_SUFFIX)
 
-    def _ask_data_path(self) -> Path | None:
-        filters = f"{strings.FILTER_TEXT_DATA};;{strings.FILTER_ALL}"
-        name, _ = QFileDialog.getOpenFileName(
-            self, strings.DIALOG_NEW_FROM_FILES, self._last_folder(), filters
-        )
-        if not name:
-            return None
-        self._remember_folder(Path(name))
-        return Path(name)
-
     def _ask_export_path(self) -> Path | None:
         base = self.model.path.stem if self.model.path is not None else self.model.display_name
         start = Path(self._last_folder()) / f"{base}.csv"
@@ -616,27 +729,75 @@ class MainWindow(QMainWindow):
         path = Path(name)
         return path if path.suffix else path.with_suffix(".csv")
 
-    def _ask_time_base(self, path: Path, preview: PreviewResult[CsvOptions]) -> CsvOptions | None:
-        """Ask which column holds time, or the sample rate if none does. None if the user cancels."""
-        columns = [name for name, kind in preview.columns.items() if kind is not ColumnKind.EMPTY]
-        items = [*columns, strings.TIME_COLUMN_NONE]
-        guess = next((i for i, name in enumerate(columns) if name.strip().casefold() in TIME_COLUMN_NAMES), 0)
-        choice, ok = QInputDialog.getItem(
-            self, strings.TIME_COLUMN_TITLE, strings.TIME_COLUMN_PROMPT.format(path.name), items, guess, False
+    def _ask_protocol_path(self) -> Path | None:
+        base = self.model.path.stem if self.model.path is not None else self.model.display_name
+        start = Path(self._last_folder()) / f"{base}{PROTOCOL_SUFFIX}"
+        name, _ = QFileDialog.getSaveFileName(
+            self, strings.DIALOG_PROTOCOL, os.fspath(start), strings.FILTER_HTML
         )
-        if not ok:
+        if not name:
             return None
-        if choice != strings.TIME_COLUMN_NONE:
-            return replace(preview.options, time_column=choice, sample_rate_hz=None)
-        stored = self._settings.value(SAMPLE_RATE_KEY, 1.0)
+        path = Path(name)
+        return path if path.suffix else path.with_suffix(PROTOCOL_SUFFIX)
+
+    def _run_import_wizard(self) -> Project | None:
+        """Run the import wizard; the new project, or None if it was cancelled."""
+        wizard = ImportWizard(self._settings, self._last_folder(), self)
         try:
-            default = float(stored)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            default = 1.0
-        rate, ok = QInputDialog.getDouble(
-            self, strings.SAMPLE_RATE_TITLE, strings.SAMPLE_RATE_PROMPT, default, 1e-6, 1e9, 6
-        )
-        if not ok:
+            if wizard.exec() != QDialog.DialogCode.Accepted or wizard.project is None:
+                return None
+            if wizard.paths:
+                self._remember_folder(wizard.paths[0])
+            return wizard.project
+        finally:
+            wizard.deleteLater()
+
+    def _ask_export_options(self) -> ExportOptions | None:
+        project = self.model.project
+        if project is None:
             return None
-        self._settings.setValue(SAMPLE_RATE_KEY, rate)
-        return replace(preview.options, time_column=None, sample_rate_hz=rate)
+        names = [name for name in project.parameters if name != project.meta.time_column]
+        selected = [name for name in self.parameter_panel.selected_names() if name in names]
+        working = self.model.working()
+        time = working.time if working is not None else None
+        record = (float(time[0]), float(time[-1])) if time is not None and time.size > 1 else None
+        dialog = ExportDialog(
+            names,
+            selected,
+            self.plot_selection(),
+            record=record,
+            clock=project.meta.clock_time,
+            settings=self._settings,
+            parent=self,
+        )
+        try:
+            return dialog.options() if dialog.exec() == QDialog.DialogCode.Accepted else None
+        finally:
+            dialog.deleteLater()
+
+    def _ask_protocol_options(self) -> ProtocolOptions | None:
+        project = self.model.project
+        if project is None:
+            return None
+        items = []
+        for number, result in enumerate(project.calibrations, start=1):
+            text = strings.CALIBRATION_SAVED_ITEM.format(
+                number=number, equation=format_equation(result), r2=f"{result.r_squared:.6g}"
+            )
+            items.append(text if self.model.is_current(result) else text + strings.CALIBRATION_SAVED_STALE)
+        dialog = ProtocolDialog(items, self)
+        try:
+            return dialog.options() if dialog.exec() == QDialog.DialogCode.Accepted else None
+        finally:
+            dialog.deleteLater()
+
+    def _ask_shift(self, names: Sequence[str]) -> int | None:
+        """Samples to shift `names` by (positive: earlier), or None if cancelled."""
+        project = self.model.project
+        if project is None:
+            return None
+        dialog = ShiftDialog(names, project.n_rows, project.meta.sample_rate_hz, self)
+        try:
+            return dialog.samples() if dialog.exec() == QDialog.DialogCode.Accepted else None
+        finally:
+            dialog.deleteLater()

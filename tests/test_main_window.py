@@ -8,12 +8,14 @@ from PySide6.QtWidgets import QMessageBox, QTabWidget
 from pytestqt.qtbot import QtBot
 
 from grad.core import fileformat
-from grad.core.loaders.csv import CsvOptions
+from grad.core.loaders.csv import CsvOptions, load_csv
 from grad.core.operations import CutRange, ShiftSamples
-from grad.core.project import ParameterSource
+from grad.core.project import ParameterSource, Project
 from grad.ui import main_window as main_window_module
 from grad.ui import strings
+from grad.ui.dialogs.export_dialog import ExportOptions
 from grad.ui.main_window import MainWindow, SaveChoice
+from grad.ui.panels.calibration_panel import CalibrationPanel
 from grad.ui.plots.spectrum import SpectrumPlot
 from grad.ui.plots.time_plot import TimePlot
 from grad.ui.plots.xy_plot import XYPlot
@@ -82,7 +84,14 @@ def visible_boxes(window: MainWindow) -> list[QMessageBox]:
 
 
 def action_texts(window: MainWindow) -> list[str]:
-    menus = (window.file_menu, window.edit_menu, window.plots_menu, window.help_menu)
+    menus = (
+        window.file_menu,
+        window.edit_menu,
+        window.data_menu,
+        window.plots_menu,
+        window.analysis_menu,
+        window.help_menu,
+    )
     return [action.text() for menu in menus for action in menu.actions() if not action.isSeparator()]
 
 
@@ -99,7 +108,9 @@ def test_window_opens_empty(window: MainWindow) -> None:
     assert not window.isWindowModified()
     assert window.parameter_dock.windowTitle() == strings.DOCK_PARAMETERS
     assert window.log_dock.windowTitle() == strings.DOCK_PROCESSING_LOG
+    assert window.formulas_dock.windowTitle() == strings.DOCK_FORMULAS
     assert window.parameter_dock.isVisible() and window.log_dock.isVisible()
+    assert window.formulas_dock.isVisible()
     assert isinstance(window.centralWidget(), QTabWidget)
     assert window.plot_tabs.count() == 1
     assert window.plot_tabs.tabText(0) == strings.PLOTS_TAB
@@ -112,12 +123,15 @@ def test_window_opens_empty(window: MainWindow) -> None:
         strings.ACTION_SAVE,
         strings.ACTION_SAVE_AS,
         strings.ACTION_EXPORT,
+        strings.ACTION_EXPORT_PROTOCOL,
         strings.ACTION_QUIT,
         strings.ACTION_UNDO,
         strings.ACTION_REDO,
+        strings.ACTION_SHIFT,
         strings.ACTION_NEW_TIME_PLOT,
         strings.ACTION_NEW_XY_PLOT,
         strings.ACTION_CLOSE_PLOT,
+        strings.ACTION_CALIBRATION,
         strings.ACTION_ABOUT,
         strings.ACTION_OPEN_LOG_FOLDER,
     ]
@@ -125,6 +139,9 @@ def test_window_opens_empty(window: MainWindow) -> None:
         window.action_save,
         window.action_save_as,
         window.action_export,
+        window.action_export_protocol,
+        window.action_shift,
+        window.action_calibration,
         window.action_undo,
         window.action_new_time_plot,
         window.action_new_xy_plot,
@@ -465,117 +482,81 @@ def test_export_selected_parameters_or_all(
     window.open_path(gradproj_factory())
     target = tmp_path / "экспорт.csv"
     answer_path(monkeypatch, window, "_ask_export_path", target)
+    chosen: list[ExportOptions | None] = [
+        ExportOptions(("Мост 1.T", "Сумма мостов"), None),
+        ExportOptions(None, (1.0, 1.25), delimiter="\t", decimal=",", units_row=True),
+        None,  # the dialog is cancelled
+    ]
+    monkeypatch.setattr(window, "_ask_export_options", lambda: chosen.pop(0))
 
-    window.parameter_panel.select_names(["Сумма мостов", "Мост 1.T"])
     window.action_export.trigger()
     assert target.read_text(encoding="utf-8-sig").splitlines()[0] == "Time;Мост 1.T;Сумма мостов"
     assert window.statusBar().currentMessage() == strings.STATUS_EXPORTED.format("экспорт.csv")
 
-    window.parameter_panel.select_names([])
     window.action_export.trigger()
-    assert target.read_text(encoding="utf-8-sig").splitlines()[0] == ";".join(PARAMETERS)
+    lines = target.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == "\t".join(PARAMETERS)
+    assert lines[1].split("\t")[:4] == ["с", "", "", "кН"]
+    assert [line.split("\t")[0] for line in lines[2:]] == ["1,0", "1,0625", "1,125", "1,1875"]
+
+    target.unlink()
+    assert not window.export()
+    assert not target.exists()
 
 
-# --- new project from a CSV file ------------------------------------------------------------------------
-
-
-class FakeInputDialog:
-    """Stands in for QInputDialog: returns the queued answers and records the questions."""
-
-    items: list[tuple[list[str], int]] = []
-    answers: list[tuple[object, bool]] = []
-
-    @classmethod
-    def reset(cls, *answers: tuple[object, bool]) -> None:
-        cls.items = []
-        cls.answers = list(answers)
-
-    @classmethod
-    def getItem(cls, parent: object, title: str, label: str, items: list[str], current: int, editable: bool):  # noqa: N802
-        cls.items.append((list(items), current))
-        return cls.answers.pop(0)
-
-    @classmethod
-    def getDouble(cls, parent: object, title: str, label: str, value: float, *args: object):  # noqa: N802
-        return cls.answers.pop(0)
+# --- new project from files ---------------------------------------------------------------------------
 
 
 @pytest.fixture
-def csv_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
-    monkeypatch.setattr(main_window_module, "QInputDialog", FakeInputDialog)
-
-    def make(text: str) -> Path:
+def csv_project(tmp_path: Path) -> Callable[[], Project]:
+    def make() -> Project:
         path = tmp_path / "запись.csv"
-        path.write_text(text, encoding="utf-8")
-        return path
+        path.write_text("Мост 1.T;Время;p q\n1,5;0;2\n2,5;0,5;3\n3,5;1;4\n", encoding="utf-8")
+        return load_csv(path, CsvOptions(time_column="Время"))
 
     return make
 
 
-def test_new_project_from_csv_with_a_time_column(
-    window: MainWindow, csv_file: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+def test_new_project_from_the_import_wizard(
+    window: MainWindow, csv_project: Callable[[], Project], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = csv_file("Мост 1.T;Время;p q\n1,5;0;2\n2,5;0,5;3\n3,5;1;4\n")
-    answer_path(monkeypatch, window, "_ask_data_path", path)
-    FakeInputDialog.reset(("Время", True))
+    monkeypatch.setattr(window, "_run_import_wizard", csv_project)
 
     window.action_new_from_files.trigger()
 
-    [(items, current)] = FakeInputDialog.items
-    assert items == ["Мост 1.T", "Время", "p q", strings.TIME_COLUMN_NONE]
-    assert current == 1  # the column named like time is offered first
     project = window.model.project
     assert project is not None
     assert project.meta.time_column == "Время"
     assert project.raw["Мост 1.T"].tolist() == [1.5, 2.5, 3.5]
+    assert window.model.path is None
     assert window.windowTitle() == "запись (новый проект)[*] — GRAD"
     assert window.isWindowModified()
     assert window.parameter_panel.visible_names() == ["Мост 1.T", "Время", "p q"]
 
 
-def test_new_project_from_csv_with_a_sample_rate(
-    window: MainWindow, csv_file: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = csv_file("a;b\n1;2\n3;4\n")
-    answer_path(monkeypatch, window, "_ask_data_path", path)
-    FakeInputDialog.reset((strings.TIME_COLUMN_NONE, True), (50.0, True))
-
-    assert window.new_from_files()
-
-    project = window.model.project
-    assert project is not None
-    assert project.meta.time_column is None
-    assert project.meta.sample_rate_hz == 50.0
-
-
-def test_new_project_cancelled_or_failing_keeps_the_current_one(
+def test_new_project_cancelled_keeps_the_current_one(
     window: MainWindow,
     gradproj_factory: "GradprojFactory",
-    csv_file: Callable[[str], Path],
+    csv_project: Callable[[], Project],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     current = gradproj_factory()
     window.open_path(current)
     window.model.apply(CutRange(1.0, 2.0))
-    path = csv_file("t;a\n0;1\n1;x\n")
-    answer_path(monkeypatch, window, "_ask_data_path", path)
     asked = answer_save_prompt(monkeypatch, window, SaveChoice.CANCEL, SaveChoice.DISCARD)
 
-    FakeInputDialog.reset(("t", False))  # the time column question is cancelled
+    monkeypatch.setattr(window, "_run_import_wizard", lambda: None)  # the wizard is cancelled
     assert not window.new_from_files()
     assert asked == []
 
-    FakeInputDialog.reset(("t", True))  # "Save changes?" is cancelled
-    assert not window.new_from_files()
-
-    FakeInputDialog.reset(("t", True))  # the file has text in a number column
-    assert not window.new_from_files()
-
+    monkeypatch.setattr(window, "_run_import_wizard", csv_project)
+    assert not window.new_from_files()  # "Save changes?" is cancelled
     assert window.model.path == current.absolute()
     assert window.model.dirty
-    [box] = visible_boxes(window)
-    assert box.text() == strings.ERROR_LOAD_DATA.format("запись.csv")
-    assert strings.KIND_NON_NUMERIC in box.informativeText()
+
+    assert window.new_from_files()  # the changes are discarded
+    assert window.model.path is None
+    assert len(asked) == 2
 
 
 # --- help and settings ----------------------------------------------------------------------------------
@@ -678,6 +659,9 @@ def test_time_plot_opens_spectrum_and_reports_status(
     assert window.statusBar().currentMessage() == "проверка"
     plot.calibration_range_requested.emit(0.5, 1.5)
     assert window.calibration_range == (0.5, 1.5)
+    panel = window.plot_tabs.currentWidget()
+    assert isinstance(panel, CalibrationPanel)
+    assert panel.t_range() == (0.5, 1.5)
 
 
 def test_plot_errors_are_shown(
@@ -693,6 +677,105 @@ def test_plot_errors_are_shown(
     assert shown == [strings.IMAGE_ERROR_TITLE.format("x.png")]
     assert xy.export_image(tmp_path / "x.png")
     assert xy.export_folder == str(tmp_path)
+
+
+# --- calibration, shift, formulas ------------------------------------------------------------------------
+
+
+def test_one_calibration_tab(window: MainWindow, gradproj_factory: "GradprojFactory") -> None:
+    assert window.open_calibration() is None  # no project
+    window.open_path(gradproj_factory())
+    window.action_calibration.trigger()
+    panel = window.calibration_panel()
+    assert isinstance(panel, CalibrationPanel)
+    assert window.plot_tabs.tabText(window.plot_tabs.indexOf(panel)) == strings.CALIBRATION_TAB
+    assert panel.export_folder == window._last_folder()
+    window.plot_tabs.setCurrentIndex(0)
+    assert window.open_calibration() is panel
+    assert window.plot_tabs.currentWidget() is panel
+    assert window.plots() and panel not in window.plots()
+    assert window.action_close_plot.isEnabled()
+
+    panel.status_message.emit("градуировка")
+    assert window.statusBar().currentMessage() == "градуировка"
+
+    model = window.model
+    before = model.receivers(SIGNAL("calibrations_changed()"))
+    window.close_current_plot()
+    assert window.calibration_panel() is None
+    assert model.receivers(SIGNAL("calibrations_changed()")) == before - 1
+
+    window.close_plot(0)
+    assert tab_texts(window) == [strings.PLOTS_TAB]
+    window.open_calibration()
+    assert tab_texts(window) == [strings.CALIBRATION_TAB]
+    window.open_path(gradproj_factory(name="Полёт 13.gradproj"))
+    assert window.calibration_panel() is None  # tabs follow the project
+
+
+def test_plot_selection_feeds_the_calibration_range(
+    window: MainWindow, gradproj_factory: "GradprojFactory"
+) -> None:
+    window.open_path(gradproj_factory())
+    [first] = window.plots()
+    assert isinstance(first, TimePlot)
+    second = window.new_time_plot()
+    assert second is not None
+    assert window.plot_selection() is None
+    first.set_range(1.0, 2.0)
+    assert window.plot_selection() == (1.0, 2.0)
+    second.set_range(2.5, 3.0)
+    assert window.plot_selection() == (2.5, 3.0)  # the current tab first
+    window.plot_tabs.setCurrentWidget(first)
+    assert window.plot_selection() == (1.0, 2.0)
+
+    panel = window.open_calibration()
+    assert panel is not None
+    panel.whole_check.setChecked(True)
+    panel.from_plot_button.click()
+    assert panel.t_range() == (1.0, 2.0)
+
+
+def test_shift_selected_raw_parameters(
+    window: MainWindow, gradproj_factory: "GradprojFactory", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window.open_path(gradproj_factory())
+    asked: list[list[str]] = []
+    answers: list[int | None] = [None, -3]
+
+    def ask(names: list[str]) -> int | None:
+        asked.append(list(names))
+        return answers.pop(0)
+
+    monkeypatch.setattr(window, "_ask_shift", ask)
+    window.parameter_panel.select_names(["Сумма мостов", "Time"])
+    assert not window.shift_selected()  # only a derived parameter and time
+    [box] = visible_boxes(window)
+    assert box.text() == strings.SHIFT_NOTHING_SELECTED
+    box.close()
+    assert asked == []
+
+    window.parameter_panel.select_names(["Мост 1.T", "Сумма мостов", "sine"])
+    assert window.action_shift in window.parameter_panel.view.actions()
+    assert not window.shift_selected()  # cancelled
+    window.action_shift.trigger()
+    assert asked == [["sine", "Мост 1.T"]] * 2
+    project = window.model.project
+    assert project is not None
+    assert project.journal == (ShiftSamples(("sine", "Мост 1.T"), -3),)
+    assert window.statusBar().currentMessage() == strings.SHIFT_SKIPPED.format("Сумма мостов")
+
+
+def test_formulas_dock_follows_the_project(window: MainWindow, gradproj_factory: "GradprojFactory") -> None:
+    assert window.formulas_panel.names() == []
+    window.open_path(gradproj_factory())
+    assert window.formulas_panel.names() == ["Сумма мостов"]
+    window.formulas_panel.new_formula()
+    window.formulas_panel.name_edit.setText("Двойная")
+    window.formulas_panel.editor.setPlainText("`Сумма мостов` * 2")
+    assert window.formulas_panel.apply()
+    assert "Двойная" in window.parameter_panel.visible_names()
+    assert window.isWindowModified()
 
 
 def test_about_box(window: MainWindow) -> None:

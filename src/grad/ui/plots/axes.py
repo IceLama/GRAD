@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetricsF
 from shiboken6 import isValid
 
+from grad.core.loaders.csv import parse_hms
 from grad.ui import strings
 
 SECONDS_PER_DAY = 86_400.0
@@ -74,6 +75,29 @@ def format_clock(seconds: float, decimals: int | None = None) -> str:
 def format_time(seconds: float, clock: bool) -> str:
     """A time for readouts: clock time or seconds."""
     return format_clock(seconds) if clock else format_seconds(seconds)
+
+
+def parse_time(text: str) -> float | None:
+    """A time the user typed: seconds (`12.5` or `12,5`) or clock time `HH:MM:SS[.fff]`; None if neither."""
+    text = text.strip()
+    if not text:
+        return None
+    if ":" in text:
+        values, bad, _ = parse_hms([text])
+        value = float(values[0])
+        return value if not bad and math.isfinite(value) else None
+    try:
+        value = float(text.replace(",", "."))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def time_text(seconds: float, clock: bool) -> str:
+    """A time for range fields: clock time within the first day when `clock`, else seconds."""
+    if clock and 0.0 <= seconds < SECONDS_PER_DAY:
+        return format_clock(seconds)
+    return format_seconds(seconds)
 
 
 def clock_decimals(spacing: float) -> int:

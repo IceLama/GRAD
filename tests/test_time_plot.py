@@ -420,9 +420,10 @@ def test_spectrum_and_calibration_requests(plot: TimePlot) -> None:
     plot.set_range(1.0, 2.0)
     plot.range_panel.spectrum_button.click()
     assert spectra == [((BRIDGE, LOAD), (1.0, 2.0))]
-    assert not plot.range_panel.calibration_button.isEnabled()  # until there is a calibration panel
-    assert plot.send_to_calibration()
+    plot.range_panel.calibration_button.click()
     assert ranges == [(1.0, 2.0)]
+    assert plot.send_to_calibration()
+    assert ranges == [(1.0, 2.0)] * 2
 
 
 def test_range_actions_without_a_range_do_nothing(plot: TimePlot, model: ProjectModel) -> None:

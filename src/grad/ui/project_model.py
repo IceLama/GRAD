@@ -8,18 +8,23 @@ False; anything else is a bug and goes up to the exception hook.
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
 from grad.core import errors, fileformat, pipeline
+from grad.core.analysis import TimeRange
+from grad.core.calibration import CalibrationResult, Provenance, fit
 from grad.core.errors import GradError
-from grad.core.export import export_csv
+from grad.core.export import DECIMAL, DELIMITER, export_csv
+from grad.core.formulas import check_formula
 from grad.core.loaders.base import PreviewResult
 from grad.core.loaders.csv import CsvOptions, load_csv, preview_csv
 from grad.core.operations import Operation
 from grad.core.pipeline import WorkingData
 from grad.core.project import Project, ProjectChange
+from grad.core.report import ProtocolCalibration, ProtocolText, protocol_html, write_protocol
 from grad.ui import strings
 
 #: What each kind of core error means, for the user. Looked up along the exception's class hierarchy, so the
@@ -248,22 +253,158 @@ class ProjectModel(QObject):
             self.file_changed.emit()
         return True
 
-    def export_csv(self, path: str | os.PathLike[str], parameters: Sequence[str] | None = None) -> bool:
-        """Write the working data to the CSV file `path`: time, then `parameters` (None: all of them)."""
+    def export_csv(
+        self,
+        path: str | os.PathLike[str],
+        parameters: Sequence[str] | None = None,
+        *,
+        delimiter: str = DELIMITER,
+        decimal: str = DECIMAL,
+        t_range: TimeRange | None = None,
+        units_row: bool = False,
+    ) -> bool:
+        """Write the working data to the CSV file `path`: time, then `parameters` (None: all of them), over
+        `t_range` (None: the whole record), with a units row if `units_row`."""
         project = self._require()
         target = Path(path)
-        working = self.working()
+        working = self._working_for(strings.ERROR_EXPORT.format(target.name))
         if working is None:
-            # Asked for by the user, so say again why there is nothing to export.
-            if self._working_error is not None:
-                self._report(strings.ERROR_EXPORT.format(target.name), self._working_error)
             return False
+        units = {name: param.unit for name, param in project.parameters.items()} if units_row else None
         try:
-            export_csv(working, target, time_column=project.meta.time_column, parameters=parameters)
+            export_csv(
+                working,
+                target,
+                time_column=project.meta.time_column,
+                parameters=parameters,
+                delimiter=delimiter,
+                decimal=decimal,
+                t_range=t_range,
+                units=units,
+            )
         except GradError as exc:
             self._report(strings.ERROR_EXPORT.format(target.name), exc)
             return False
         return True
+
+    def export_protocol(
+        self,
+        path: str | os.PathLike[str],
+        calibrations: Sequence[ProtocolCalibration],
+        text: ProtocolText,
+        *,
+        sig: int = 6,
+    ) -> bool:
+        """Write the calibration protocol (HTML) with `calibrations` to `path`."""
+        project = self._require()
+        target = Path(path)
+        title = strings.ERROR_PROTOCOL.format(target.name)
+        working = self._working_for(title)
+        if working is None:
+            return False
+        try:
+            content = protocol_html(project, working, calibrations, text, generated=datetime.now(), sig=sig)
+            write_protocol(content, target)
+        except GradError as exc:
+            self._report(title, exc)
+            return False
+        return True
+
+    # --- formulas and parameter info ----------------------------------------------------------------
+
+    def add_formula(self, name: str, text: str, unit: str = "") -> bool:
+        """Define the new derived parameter `name` by `text`, with `unit`. False (with a message) if
+        refused."""
+        project = self._require()
+        try:
+            project.add_formula(name, text)
+            if unit:
+                project.update_parameter(name, unit=unit)
+        except GradError as exc:
+            self._report(strings.ERROR_FORMULA.format(name), exc)
+            return False
+        return True
+
+    def edit_formula(self, original: str, name: str, text: str, unit: str) -> bool:
+        """Change the formula of `original`: rename it to `name`, give it `text` and `unit`.
+
+        The edit is checked as a whole first, so it is applied completely or not at all.
+        """
+        project = self._require()
+        check = check_formula(project.formulas, name, text, original=original)
+        try:
+            if check.error is not None:
+                raise check.error
+            if name != original:
+                project.rename_formula(original, name)
+            formula = project.formulas[name]
+            if formula.text != text or formula.legacy:
+                project.update_formula(name, text)
+            if project.parameters[name].unit != unit:
+                project.update_parameter(name, unit=unit)
+        except GradError as exc:
+            self._report(strings.ERROR_FORMULA.format(original), exc)
+            return False
+        return True
+
+    def remove_formula(self, name: str) -> bool:
+        project = self._require()
+        try:
+            project.remove_formula(name)
+        except GradError as exc:
+            self._report(strings.ERROR_FORMULA.format(name), exc)
+            return False
+        return True
+
+    def set_unit(self, name: str, unit: str) -> bool:
+        """Set the unit of parameter `name`."""
+        project = self._require()
+        try:
+            project.update_parameter(name, unit=unit)
+        except GradError as exc:
+            self._report(strings.ERROR_UNIT.format(name), exc)
+            return False
+        return True
+
+    # --- calibration --------------------------------------------------------------------------------
+
+    def fit(
+        self, target: str, regressors: Sequence[str], t_range: TimeRange | None, intercept: bool
+    ) -> CalibrationResult | None:
+        """Fit `target` on `regressors` over `t_range` in the working data. None (with a message) if
+        refused."""
+        project = self._require()
+        working = self._working_for(strings.ERROR_FIT)
+        if working is None:
+            return None
+        try:
+            return fit(working, target, regressors, t_range, intercept, provenance=Provenance.of(project))
+        except GradError as exc:
+            self._report(strings.ERROR_FIT, exc)
+            return None
+
+    def add_calibration(self, result: CalibrationResult) -> bool:
+        project = self._require()
+        try:
+            project.add_calibration(result)
+        except GradError as exc:
+            self._report(strings.ERROR_SAVE_CALIBRATION, exc)
+            return False
+        return True
+
+    def remove_calibration(self, index: int) -> bool:
+        project = self._require()
+        try:
+            project.remove_calibration(index)
+        except GradError as exc:
+            self._report(strings.ERROR_REMOVE_CALIBRATION, exc)
+            return False
+        return True
+
+    def is_current(self, result: CalibrationResult) -> bool:
+        """True if `result` was computed from the project as it is now (same journal and source files)."""
+        project = self._project
+        return project is not None and result.provenance == Provenance.of(project)
 
     # --- journal ------------------------------------------------------------------------------------
 
@@ -306,6 +447,15 @@ class ProjectModel(QObject):
         return True
 
     # --- internals ----------------------------------------------------------------------------------
+
+    def _working_for(self, title: str) -> WorkingData | None:
+        """The working data for an action the user asked for. If it cannot be computed, say why under `title`
+        (unless `working` has just said so)."""
+        failed_before = self._working_error is not None
+        working = self.working()
+        if working is None and failed_before and self._working_error is not None:
+            self._report(title, self._working_error)
+        return working
 
     def _require(self) -> Project:
         if self._project is None:

@@ -15,6 +15,7 @@ from grad.core.operations import CutRange, ShiftSamples, ZeroOffset
 from grad.core.project import Project, ProjectMeta
 from grad.ui import strings
 from grad.ui.project_model import ERROR_KINDS, ProjectModel, UserMessage, user_message
+from grad.ui.protocol import protocol_text
 
 if TYPE_CHECKING:
     from conftest import GradprojFactory
@@ -381,6 +382,102 @@ def test_export_writes_time_and_chosen_parameters(
     assert recorder.messages[-1].text == strings.KIND_EXPORT
 
 
+def test_export_options_reach_the_file(
+    model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory", tmp_path: Path
+) -> None:
+    model.open(gradproj_factory())
+    target = tmp_path / "участок.csv"
+    assert model.export_csv(
+        target, ["Нагрузка, кН"], delimiter=",", decimal=".", t_range=(1.0, 1.2), units_row=True
+    )
+    assert target.read_text(encoding="utf-8-sig").splitlines() == [
+        'Time,"Нагрузка, кН"',
+        "с,кН",
+        "1.0,250.0",
+        "1.0625,250.0",
+        "1.125,250.0",
+        "1.1875,500.0",
+    ]
+    assert not model.export_csv(target, None, delimiter=",", decimal=",")
+    assert recorder.messages[-1].text == strings.KIND_EXPORT
+
+
+# --- formulas, units, calibrations ----------------------------------------------------------------------
+
+
+def test_formula_edits(model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory") -> None:
+    model.open(gradproj_factory())
+    project = model.project
+    assert project is not None
+    recorder.clear()
+
+    assert model.add_formula("Разность", "`Мост 1.T` - `bridge 2 (raw).v`", "мВ")
+    assert project.parameters["Разность"].unit == "мВ"
+    assert "data" in recorder.events
+    assert not model.add_formula("Разность", "1")  # taken
+    assert recorder.messages[-1].title == strings.ERROR_FORMULA.format("Разность")
+    assert recorder.messages[-1].text == strings.KIND_FORMULA
+
+    assert model.edit_formula("Разность", "Разность.мостов", "`Мост 1.T` - 2 * `bridge 2 (raw).v`", "В")
+    assert list(project.formulas) == ["Сумма мостов", "Разность.мостов"]
+    assert project.formulas["Разность.мостов"].text == "`Мост 1.T` - 2 * `bridge 2 (raw).v`"
+    assert project.parameters["Разность.мостов"].unit == "В"
+    assert not model.edit_formula("Разность.мостов", "x", "x + 1", "")  # refers to itself: nothing changes
+    assert list(project.formulas) == ["Сумма мостов", "Разность.мостов"]
+
+    assert model.set_unit("sine", "В")
+    assert project.parameters["sine"].unit == "В"
+    assert not model.set_unit("нет такого", "В")
+    assert recorder.messages[-1].title == strings.ERROR_UNIT.format("нет такого")
+
+    assert model.remove_formula("Разность.мостов")
+    assert not model.remove_formula("Разность.мостов")
+    assert list(project.formulas) == ["Сумма мостов"]
+
+
+def test_fit_and_saved_calibrations(
+    model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory"
+) -> None:
+    model.open(gradproj_factory())
+    project, working = model.project, model.working()
+    assert project is not None and working is not None
+    recorder.clear()
+
+    result = model.fit("Мост 1.T", ["Нагрузка, кН"], (0.5, 3.5), True)
+    assert result is not None
+    expected = fit(working, "Мост 1.T", ["Нагрузка, кН"], (0.5, 3.5), True, provenance=Provenance.of(project))
+    assert result.coefficients == expected.coefficients
+    assert model.is_current(result)
+
+    assert model.fit("Мост 1.T", ["нет такого"], None, True) is None
+    assert recorder.messages[-1].title == strings.ERROR_FIT
+    assert recorder.messages[-1].text == strings.KIND_CALIBRATION
+
+    assert model.add_calibration(result)
+    assert project.calibrations == (result,)
+    assert model.apply(ZeroOffset("Мост 1.T", 0.0, 1.0))
+    assert not model.is_current(result)
+    assert not model.remove_calibration(3)
+    assert recorder.messages[-1].title == strings.ERROR_REMOVE_CALIBRATION
+    assert model.remove_calibration(0)
+    assert project.calibrations == ()
+    model.close()
+    assert not model.is_current(result)
+
+
+def test_protocol_is_written(
+    model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory", tmp_path: Path
+) -> None:
+    model.open(gradproj_factory())
+    target = tmp_path / "протокол.html"
+    assert model.export_protocol(target, [], protocol_text(), sig=4)
+    assert "<h1>" in target.read_text(encoding="utf-8")
+    assert not model.export_protocol(tmp_path / "нет папки" / "p.html", [], protocol_text())
+    assert recorder.messages[-1].title == strings.ERROR_PROTOCOL.format("p.html")
+    assert not model.export_protocol(target, [], protocol_text(), sig=0)
+    assert recorder.messages[-1].text == strings.KIND_EXPORT
+
+
 # --- working data that cannot be computed ---------------------------------------------------------------
 
 
@@ -405,6 +502,17 @@ def test_working_data_error_is_reported_once(model: ProjectModel, recorder: Reco
     # A change makes the model try again.
     project.update_meta(sample_rate_hz=2.0)
     assert model.working() is not None
+
+
+def test_an_action_that_computes_the_working_data_first_reports_once(
+    model: ProjectModel, recorder: Recorder
+) -> None:
+    model.set_project(Project(pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": [2.0, 4.0, 6.0]})))
+    assert model.fit("a", ["b"], None, True) is None
+    [message] = recorder.messages
+    assert message.title == strings.ERROR_COMPUTE
+    assert model.fit("a", ["b"], None, True) is None
+    assert [m.title for m in recorder.messages] == [strings.ERROR_COMPUTE, strings.ERROR_FIT]
 
 
 # --- messages -------------------------------------------------------------------------------------------
