@@ -1,11 +1,13 @@
 """Shared pytest fixtures.
 
 `flight_data_factory` builds synthetic flight-test recordings with known ground truth, so tests can check
-loaders, the pipeline and the regression against exact expected values.
+loaders, the pipeline and the regression against exact expected values. `gradproj_factory` saves such a
+recording as a project file for the UI tests.
 """
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
@@ -165,3 +167,42 @@ FlightDataFactory = Callable[..., SyntheticFlight]
 def flight_data_factory() -> FlightDataFactory:
     """Return `make_synthetic_flight`; call it with keyword arguments to build a recording."""
     return make_synthetic_flight
+
+
+#: Column names that exercise quoting and filtering: Cyrillic, a dot, spaces, brackets.
+ODD_NAMES: Mapping[str, str] = MappingProxyType(
+    {"load": "Нагрузка, кН", "bridge_1": "Мост 1.T", "bridge_2": "bridge 2 (raw).v"}
+)
+
+GradprojFactory = Callable[..., Path]
+
+
+@pytest.fixture
+def gradproj_factory(tmp_path: Path) -> GradprojFactory:
+    """Return `make(name="Полёт 12.gradproj", journal=(), **flight_kwargs) -> Path`.
+
+    It saves a project built from `make_synthetic_flight(names=ODD_NAMES, ...)` with units on time and load, a
+    working formula `Сумма мостов`, and the operations in `journal`, then returns the file path.
+    """
+    # Imported here so that conftest itself does not depend on the modules under test.
+    from grad.core import fileformat
+    from grad.core.operations import Operation
+    from grad.core.project import Project, ProjectMeta
+
+    def make(name: str = "Полёт 12.gradproj", journal: Sequence[Operation] = (), **kwargs: object) -> Path:
+        params: dict[str, object] = {"fs": 16.0, "duration": 4.0, "names": ODD_NAMES}
+        params.update(kwargs)
+        flight = make_synthetic_flight(**params)  # type: ignore[arg-type]
+        project = Project(
+            flight.data, ProjectMeta(title="Полёт 12", time_column=flight.time, sample_rate_hz=flight.fs)
+        )
+        project.update_parameter(flight.time, unit="с")
+        project.update_parameter(flight.load, unit="кН")
+        project.add_formula("Сумма мостов", "`Мост 1.T` + `bridge 2 (raw).v`")
+        for op in journal:
+            project.apply(op)
+        path = tmp_path / name
+        fileformat.save(project, path)
+        return path
+
+    return make
