@@ -91,9 +91,16 @@ class PointCloud(pg.GraphicsObject):
     def paint(
         self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None
     ) -> None:
-        if self._count:
-            painter.setPen(self._pen)
-            painter.drawPoints(self._points)
+        if not self._count:
+            return
+        # Drawn in device pixels: under a large scale (data ranges of 1e-3 and less) Qt strokes each wide
+        # point as a short line in data units, which shows as a long horizontal dash.
+        points = painter.transform().map(self._points)
+        painter.save()
+        painter.resetTransform()
+        painter.setPen(self._pen)
+        painter.drawPoints(points)
+        painter.restore()
 
 
 class XYViewBox(MenuViewBox):

@@ -637,6 +637,57 @@ def _vif(x: np.ndarray, names: Sequence[str], where: str) -> np.ndarray:
     return np.diag(np.linalg.inv(correlation))
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class FitValues:
+    """A calibration evaluated on working data: the rows a fit over the result's range would use."""
+
+    time: np.ndarray
+    measured: np.ndarray
+    """The target's values."""
+    fitted: np.ndarray
+    """The equation's values: `sum(coefficient * regressor) [+ intercept]`."""
+    residual: np.ndarray
+    """`measured - fitted`."""
+
+    def __len__(self) -> int:
+        return len(self.time)
+
+
+def fitted_values(result: CalibrationResult, working_data: WorkingData) -> FitValues:
+    """Evaluate `result`'s equation on `working_data` over the result's range.
+
+    Uses the rows with `t1 <= time < t2` (every row without a range) that have a finite value in the target
+    and every regressor, as `fit` does; on the data the result was fitted on, the residuals match the fit's
+    to rounding. Values are float64 and never rounded. Raises `CalibrationError` if a parameter has no values
+    in the working data or no row of the range is usable.
+    """
+    if not isinstance(result, CalibrationResult):
+        raise CalibrationError(f"Expected a calibration result, got {type(result).__name__}.")
+    if not isinstance(working_data, WorkingData):
+        raise CalibrationError(f"Expected the working data of a project, got {type(working_data).__name__}.")
+    _check_names(working_data, result.target, result.regressors)
+    where = describe_range(result.t_range)
+    in_range = range_mask(working_data.time, result.t_range)
+    df = working_data.df
+    columns = [df[name].to_numpy(dtype=np.float64)[in_range] for name in (result.target, *result.regressors)]
+    data = np.column_stack(columns) if columns[0].size else np.empty((0, len(columns)))
+    usable = np.isfinite(data).all(axis=1)
+    if not usable.any():
+        raise CalibrationError(
+            f"No row in {where} has a value in {result.target!r} and every regressor, so the calibration "
+            "cannot be evaluated."
+        )
+    time = np.asarray(working_data.time, dtype=np.float64)[in_range][usable]
+    measured = data[usable, 0]
+    fitted = np.zeros(len(measured), dtype=np.float64)
+    for index, name in enumerate(result.regressors, start=1):
+        fitted += result.coefficient(name).value * data[usable, index]
+    intercept = result.intercept_coefficient
+    if intercept is not None:
+        fitted += intercept.value
+    return FitValues(time=time, measured=measured, fitted=fitted, residual=measured - fitted)
+
+
 # --- equation -------------------------------------------------------------------------------------------
 
 

@@ -5,7 +5,8 @@ loaders, the pipeline and the regression against exact expected values. `gradpro
 recording as a project file for the UI tests.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -206,3 +207,19 @@ def gradproj_factory(tmp_path: Path) -> GradprojFactory:
         return path
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _clear_clipboard() -> Iterator[None]:
+    """Empty the clipboard after each test that used Qt.
+
+    Copying a table hands a QMimeData created in Python to the clipboard. Under the offscreen (and minimal)
+    platform the clipboard keeps it in a C++ static that is destroyed after Python has shut down, and
+    destroying its Python wrapper then crashes the process after all tests passed (exit 139 on Linux, 1 on
+    Windows). Clearing the clipboard deletes the data while Python is alive. Desktop platforms (xcb was
+    checked) own their clipboard data and are not affected. It also keeps one test's copy out of the next.
+    """
+    yield
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets is not None and widgets.QApplication.instance() is not None:
+        widgets.QApplication.clipboard().clear()

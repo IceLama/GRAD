@@ -254,3 +254,102 @@ def test_export_does_not_change_the_working_data(
 
     pd.testing.assert_frame_equal(working.df, before, check_exact=True)
     assert isinstance(working, WorkingData)
+
+
+# --- delimiter, decimal separator, range and units ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("delimiter", "decimal"), [(";", "."), (";", ","), (",", "."), ("\t", "."), ("\t", ",")]
+)
+def test_delimiter_and_decimal_round_trip_exactly(
+    flight_data_factory: "FlightDataFactory", tmp_path: Path, delimiter: str, decimal: str
+) -> None:
+    project = flight_project(flight_data_factory)
+    project.add_formula("Сумма.мостов", "`Мост 1.T` + `bridge 2 (raw).v` / 3")
+    working = compute(project)
+    path = tmp_path / "out.csv"
+    export_csv(working, path, time_column="Time", delimiter=delimiter, decimal=decimal)
+    lines = path.read_text(encoding=ENCODING).splitlines()
+    assert lines[0].split(delimiter)[:2] == ["Time", "sine"]
+    if decimal == ",":
+        assert "," in lines[2].split(delimiter)[0] or lines[2].split(delimiter)[0] == "0,0"
+        assert "." not in lines[3]
+    back = read_back(path, "Time")
+    for name in working.df.columns:
+        assert_bit_equal(back[name], working.df[name])
+
+
+def test_comma_delimiter_quotes_names_with_commas(
+    flight_data_factory: "FlightDataFactory", tmp_path: Path
+) -> None:
+    working = compute(flight_project(flight_data_factory))
+    path = tmp_path / "out.csv"
+    export_csv(working, path, time_column="Time", parameters=["Нагрузка, кН"], delimiter=",")
+    assert path.read_text(encoding=ENCODING).splitlines()[0] == 'Time,"Нагрузка, кН"'
+    assert_bit_equal(read_back(path, "Time")["Нагрузка, кН"], working.df["Нагрузка, кН"])
+
+
+def test_units_row(flight_data_factory: "FlightDataFactory", tmp_path: Path) -> None:
+    project = flight_project(flight_data_factory)
+    working = compute(project)
+    path = tmp_path / "out.csv"
+    units = {"Нагрузка, кН": "кН", "Мост 1.T": "мВ/В"}
+    export_csv(
+        working, path, time_column="Time", parameters=["Нагрузка, кН", "Мост 1.T", "sine"], units=units
+    )
+    lines = path.read_text(encoding=ENCODING).splitlines()
+    assert lines[1] == "s;кН;мВ/В;"
+    loaded = load_csv(path, CsvOptions(time_column="Time", units_row=1))
+    assert {name: p.unit for name, p in loaded.parameters.items()} == {
+        "Time": "s",
+        "Нагрузка, кН": "кН",
+        "Мост 1.T": "мВ/В",
+        "sine": "",
+    }
+    assert_bit_equal(loaded.raw["Мост 1.T"], working.df["Мост 1.T"])
+
+
+def test_units_row_without_a_time_column(tmp_path: Path) -> None:
+    project = Project(pd.DataFrame({"x": [1.0, 2.0]}), ProjectMeta(sample_rate_hz=2.0))
+    path = tmp_path / "out.csv"
+    export_csv(compute(project), path, time_column=None, units={"x": "мм"})
+    assert path.read_text(encoding=ENCODING).splitlines()[:2] == ["Time;x", "s;мм"]
+    with pytest.raises(ExportError, match="Units with line breaks"):
+        export_csv(compute(project), path, time_column=None, units={"x": "a\nb"})
+
+
+def test_time_range_limits_the_rows(flight_data_factory: "FlightDataFactory", tmp_path: Path) -> None:
+    project = flight_project(flight_data_factory)
+    project.apply(CutRange(1.0, 1.25))  # non-uniform time
+    working = compute(project)
+    path = tmp_path / "out.csv"
+    export_csv(working, path, time_column="Time", t_range=(0.5, 1.5))
+    back = read_back(path, "Time")
+    rows = (working.time >= 0.5) & (working.time < 1.5)
+    assert_bit_equal(back["Time"], working.time[rows])
+    assert_bit_equal(back["Мост 1.T"], working.df["Мост 1.T"].to_numpy()[rows])  # NaN gap included
+
+
+def test_bad_options_are_refused(flight_data_factory: "FlightDataFactory", tmp_path: Path) -> None:
+    working = compute(flight_project(flight_data_factory))
+    path = tmp_path / "out.csv"
+    path.write_text("keep", encoding="utf-8")
+    with pytest.raises(ExportError, match="Unknown delimiter"):
+        export_csv(working, path, time_column="Time", delimiter="|")
+    with pytest.raises(ExportError, match="Unknown decimal separator"):
+        export_csv(working, path, time_column="Time", decimal=";")
+    with pytest.raises(ExportError, match="both be a comma"):
+        export_csv(working, path, time_column="Time", delimiter=",", decimal=",")
+    with pytest.raises(ExportError, match="no samples"):
+        export_csv(working, path, time_column="Time", t_range=(100.0, 200.0))
+    with pytest.raises(ExportError):
+        export_csv(working, path, time_column="Time", t_range=(2.0, 1.0))
+    assert path.read_text(encoding="utf-8") == "keep"
+
+
+def test_export_of_empty_data_with_options(tmp_path: Path) -> None:
+    project = Project(pd.DataFrame({"t": np.empty(0), "x": np.empty(0)}), ProjectMeta(time_column="t"))
+    path = tmp_path / "out.csv"
+    export_csv(compute(project), path, time_column="t", delimiter="\t", decimal=",", units={})
+    assert path.read_text(encoding=ENCODING) == "t\tx\ns\t\n"

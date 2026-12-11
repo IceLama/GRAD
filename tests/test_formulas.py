@@ -25,6 +25,9 @@ from grad.core.formulas import (
     Expression,
     Formula,
     FormulaSet,
+    SpanKind,
+    check_formula,
+    highlight,
     migrate_legacy,
     parse_formula,
     quote_name,
@@ -941,3 +944,146 @@ def test_migrate_legacy_translates_flags_and_explains() -> None:
 def test_migrate_legacy_refuses_formulas_for_raw_parameters() -> None:
     with pytest.raises(FormulaError, match="raw parameter"):
         migrate_legacy({"A": "B + 1"}, raw_names={"A", "B"})
+
+
+# --- editing support ----------------------------------------------------------------------------------
+
+
+def spans(text: str) -> list[tuple[str, str]]:
+    return [(span.kind.value, text[span.start : span.end]) for span in highlight(text)]
+
+
+def test_highlight_kinds() -> None:
+    text = "sin(`Мост 1.T`) * 2.5e-3 + Нагрузка ** 2 - pi"
+    assert spans(text) == [
+        ("function", "sin"),
+        ("bracket", "("),
+        ("quoted_name", "`Мост 1.T`"),
+        ("bracket", ")"),
+        ("operator", "*"),
+        ("number", "2.5e-3"),
+        ("operator", "+"),
+        ("name", "Нагрузка"),
+        ("operator", "**"),
+        ("number", "2"),
+        ("operator", "-"),
+        ("constant", "pi"),
+    ]
+
+
+def test_highlight_conditions_and_commas() -> None:
+    assert spans("where((x >= 0) & ~(y != 1), .5, -1)") == [
+        ("function", "where"),
+        ("bracket", "("),
+        ("bracket", "("),
+        ("name", "x"),
+        ("operator", ">="),
+        ("number", "0"),
+        ("bracket", ")"),
+        ("operator", "&"),
+        ("operator", "~"),
+        ("bracket", "("),
+        ("name", "y"),
+        ("operator", "!="),
+        ("number", "1"),
+        ("bracket", ")"),
+        ("bracket", ","),
+        ("number", ".5"),
+        ("bracket", ","),
+        ("operator", "-"),
+        ("number", "1"),
+        ("bracket", ")"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("`не закрыто", [("error", "`не закрыто")]),
+        ("a + `b", [("name", "a"), ("operator", "+"), ("error", "`b")]),
+        ("``", [("error", "``")]),
+        ("`a``b` + 1", [("quoted_name", "`a``b`"), ("operator", "+"), ("number", "1")]),
+        ("foo(x)", [("error", "foo"), ("bracket", "("), ("name", "x"), ("bracket", ")")]),
+        ("sin (x", [("function", "sin"), ("bracket", "("), ("name", "x")]),
+        ("a and not b", [("name", "a"), ("keyword", "and"), ("keyword", "not"), ("name", "b")]),
+        ("x # y", [("name", "x"), ("error", "#"), ("name", "y")]),
+        ("x.y", [("name", "x"), ("error", "."), ("name", "y")]),
+        ("1.", [("number", "1.")]),
+        ("e", [("constant", "e")]),
+        ("", []),
+        ("   ", []),
+    ],
+)
+def test_highlight_unfinished_and_invalid_text(text: str, expected: list[tuple[str, str]]) -> None:
+    assert spans(text) == expected
+
+
+def test_highlight_covers_every_character_but_whitespace() -> None:
+    text = "  max(`a b`,\n c)\t/ 3 @ $"
+    covered = set()
+    for span in highlight(text):
+        assert 0 <= span.start < span.end <= len(text)
+        covered.update(range(span.start, span.end))
+    assert {i for i, char in enumerate(text) if not char.isspace()} <= covered
+
+
+def test_highlight_never_raises_on_random_text() -> None:
+    rng = np.random.default_rng(11)
+    alphabet = list("ab`() +-*/<>=&|~!,.#@1e_ЖМ\n\t\"'")
+    for _ in range(2000):
+        text = "".join(rng.choice(alphabet, size=int(rng.integers(0, 20))))
+        assert all(isinstance(span.kind, SpanKind) for span in highlight(text))
+
+
+def test_check_formula_accepts_unknown_names_as_a_warning() -> None:
+    formulas = FormulaSet({"a": "x + 1"}, raw_names={"x", "Мост 1.T"})
+    check = check_formula(formulas, "b", "a + c * `Мост 1.T`")
+    assert check.ok and check.error is None
+    assert check.references == ("a", "c", "Мост 1.T")
+    assert check.unknown == ("c",)
+    assert check.dependents == ()
+
+
+def test_check_formula_reports_parse_errors_with_their_position() -> None:
+    formulas = FormulaSet(raw_names={"x"})
+    check = check_formula(formulas, "b", "x + * 2")
+    assert not check.ok and check.error is not None
+    assert check.error.position == 4 and check.error.parameter == "b"
+    assert check.references == ()
+    unclosed = check_formula(formulas, "b", "x + `y")
+    assert unclosed.error is not None and (unclosed.error.position, unclosed.error.end) == (4, 6)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "original", "message"),
+    [
+        ("x", "1", None, "raw parameter"),
+        ("a", "1", None, "already has a formula"),
+        ("", "1", None, "needs a name"),
+        ("  ", "1", None, "needs a name"),
+        ("d", "d + 1", None, "refers to itself"),
+        ("b", "a * 2", "a", "already"),
+        ("x", "1", "a", "already"),
+    ],
+)
+def test_check_formula_refusals(name: str, text: str, original: str | None, message: str) -> None:
+    formulas = FormulaSet({"a": "x + 1", "b": "x * 2"}, raw_names={"x"})
+    check = check_formula(formulas, name, text, original=original)
+    assert check.error is not None and message in str(check.error)
+
+
+def test_check_formula_reports_cycles_and_dependents() -> None:
+    formulas = FormulaSet({"a": "x + 1", "b": "a * 2", "c": "b + a"}, raw_names={"x"})
+    cycle = check_formula(formulas, "a", "c + 1", original="a")
+    assert isinstance(cycle.error, FormulaCycleError)
+    edit = check_formula(formulas, "a", "x * 3", original="a")
+    assert edit.ok and edit.dependents == ("b", "c")
+    renamed = check_formula(formulas, "a.новое", "x * 3", original="a")
+    assert renamed.ok and renamed.dependents == ("b", "c")
+
+
+def test_check_formula_changes_nothing() -> None:
+    formulas = FormulaSet({"a": "x + 1"}, raw_names={"x"})
+    check_formula(formulas, "b", "a + 1")
+    check_formula(formulas, "z", "x", original="a")
+    assert dict(formulas) == {"a": Formula("a", "x + 1")}

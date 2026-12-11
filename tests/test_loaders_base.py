@@ -22,6 +22,7 @@ from grad.core.loaders.base import (
     estimate_sample_rate,
     number_pattern,
     parse_numbers,
+    peek_lines,
     read_bytes,
     resolve_sample_rate,
     samples_of,
@@ -346,3 +347,41 @@ def test_length_mismatch_error_keeps_lengths() -> None:
     error = LengthMismatchError("Files differ in length.", {"a.txt": 10, "б.txt": 9})
     assert error.lengths == {"a.txt": 10, "б.txt": 9}
     assert isinstance(error, GradError)
+
+
+# --- peek_lines -----------------------------------------------------------------------------------------
+
+
+def test_peek_lines_reads_the_first_lines_and_detects_the_encoding(tmp_path: Path) -> None:
+    path = tmp_path / "данные.csv"
+    path.write_bytes(("Время;Нагрузка, кН;Мост 1.T\r\n" + "0;1,5\r\n" * 100).encode("cp1251"))
+    lines, encoding = peek_lines(path, n_lines=3)
+    assert lines == ("Время;Нагрузка, кН;Мост 1.T", "0;1,5", "0;1,5")
+    assert encoding is Encoding.CP1251
+
+
+def test_peek_lines_with_a_given_encoding_and_short_files(tmp_path: Path) -> None:
+    path = tmp_path / "a.txt"
+    path.write_text("a\nb", encoding="utf-8")
+    assert peek_lines(path, "utf-8", 50) == (("a", "b"), Encoding.UTF8)
+    assert peek_lines(path, Encoding.UTF8, 0) == ((), Encoding.UTF8)
+    empty = tmp_path / "empty.txt"
+    empty.write_bytes(b"")
+    assert peek_lines(empty) == ((), Encoding.UTF8)
+
+
+def test_peek_lines_errors(tmp_path: Path) -> None:
+    with pytest.raises(GradFileError):
+        peek_lines(tmp_path / "нет.csv")
+    binary = tmp_path / "b.bin"
+    binary.write_bytes(b"\x00\x01")
+    with pytest.raises(SourceFormatError, match="not a text file"):
+        peek_lines(binary)
+    text = tmp_path / "t.txt"
+    text.write_bytes("Ж".encode("cp1251"))
+    with pytest.raises(SourceFormatError, match="not valid utf-8"):
+        peek_lines(text, Encoding.UTF8)
+    with pytest.raises(LoaderOptionsError):
+        peek_lines(text, "latin-9")
+    with pytest.raises(LoaderOptionsError):
+        peek_lines(text, n_lines=-1)

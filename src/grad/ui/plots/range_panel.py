@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from grad.core.analysis import RangeStats
 from grad.core.operations import CutMode, Statistic
 from grad.ui import strings
+from grad.ui.clipboard import Cell, copy_table
 from grad.ui.plots.axes import format_seconds, format_time, format_value
 
 
@@ -93,8 +94,14 @@ class RangePanel(QWidget):
         self.spectrum_button.clicked.connect(self.spectrum_requested)
 
         self.calibration_button = QPushButton(strings.RANGE_CALIBRATION)
+        self.calibration_button.setToolTip(strings.RANGE_CALIBRATION_TOOLTIP)
         self.calibration_button.clicked.connect(self.calibration_requested)
-        self.set_calibration_available(False)
+
+        self.copy_button = QPushButton(strings.COPY_TABLE)
+        self.copy_button.setToolTip(strings.COPY_TABLE_TOOLTIP)
+        self.copy_button.clicked.connect(lambda: self.copy_table())
+        self.copy_button.setEnabled(False)
+        self._rows: tuple[StatsRow, ...] = ()
 
         self.clear_button = QPushButton(strings.RANGE_CLEAR)
         self.clear_button.setToolTip(strings.RANGE_CLEAR_TOOLTIP)
@@ -105,7 +112,7 @@ class RangePanel(QWidget):
             edit_row.addWidget(button)
         edit_row.addStretch(1)
         other_row = QHBoxLayout()
-        for button in (self.spectrum_button, self.calibration_button, self.clear_button):
+        for button in (self.spectrum_button, self.calibration_button, self.copy_button, self.clear_button):
             other_row.addWidget(button)
         other_row.addStretch(1)
 
@@ -115,13 +122,6 @@ class RangePanel(QWidget):
         layout.addWidget(self.table, 1)
         layout.addLayout(edit_row)
         layout.addLayout(other_row)
-
-    def set_calibration_available(self, available: bool) -> None:
-        """Enable Send to calibration once there is a calibration panel to receive the range."""
-        self.calibration_button.setEnabled(available)
-        self.calibration_button.setToolTip(
-            strings.RANGE_CALIBRATION_TOOLTIP if available else strings.RANGE_CALIBRATION_UNAVAILABLE
-        )
 
     def set_range(self, t_range: tuple[float, float], clock: bool) -> None:
         start, end = t_range
@@ -136,6 +136,8 @@ class RangePanel(QWidget):
     def set_rows(self, rows: Sequence[StatsRow]) -> None:
         """Show `rows`, keeping each parameter's tick; a new parameter starts ticked."""
         ticks = {name: checked for name, checked in self._ticks()}
+        self._rows = tuple(rows)
+        self.copy_button.setEnabled(bool(self._rows))
         self.table.clearSpans()
         self.table.setRowCount(len(rows))
         for row, line in enumerate(rows):
@@ -168,6 +170,23 @@ class RangePanel(QWidget):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(row, column, item)
+
+    def table_rows(self) -> list[list[Cell]]:
+        """The table as copied: full-precision numbers, or the parameter and why it has no statistics."""
+        result: list[list[Cell]] = []
+        for line in self._rows:
+            stats = line.stats
+            if stats is None:
+                result.append([line.name, line.error or strings.NO_VALUE])
+            else:
+                result.append(
+                    [line.name, stats.min, stats.max, stats.mean, stats.std, stats.rms, stats.n, stats.n_nan]
+                )
+        return result
+
+    def copy_table(self, point: str | None = None) -> None:
+        """Put the statistics table on the clipboard (tab-separated text and HTML)."""
+        copy_table(strings.RANGE_COLUMNS, self.table_rows(), point)
 
     def _ticks(self) -> list[tuple[str, bool]]:
         result = []

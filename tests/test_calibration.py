@@ -18,6 +18,7 @@ from grad.core.calibration import (
     Coefficient,
     Provenance,
     fit,
+    fitted_values,
     format_equation,
     format_expression,
 )
@@ -680,3 +681,75 @@ def test_timestamp_keeps_its_time_zone() -> None:
     loaded = CalibrationResult.from_dict(result.to_dict())
     assert loaded.timestamp.utcoffset() == timedelta(hours=3)
     assert loaded == result
+
+
+# --- fitted values ------------------------------------------------------------------------------------
+
+
+def test_fitted_values_match_the_fit_residuals(flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(fs=32.0, duration=20.0, names=ODD_NAMES, nan_gaps=[(3.0, 4.0)])
+    project = flight_project(flight)
+    working = compute(project)
+    result = fit(
+        working,
+        ODD_NAMES["bridge_1"],
+        [ODD_NAMES["load"], ODD_NAMES["bridge_2"]],
+        t_range=(1.0, 15.0),
+        provenance=Provenance.of(project),
+    )
+    values = fitted_values(result, working)
+    assert len(values) == result.n_used
+    time = working.time
+    expected_time = time[(time >= 1.0) & (time < 15.0) & ~((time >= 3.0) & (time < 4.0))]
+    assert values.time.tolist() == expected_time.tolist()
+    assert (
+        values.measured.tolist()
+        == working.df[ODD_NAMES["bridge_1"]].to_numpy()[np.isin(time, expected_time)].tolist()
+    )
+    assert (values.residual == values.measured - values.fitted).all()
+    assert float(np.max(np.abs(values.residual))) == pytest.approx(result.max_abs_residual, rel=1e-9)
+    dof = result.n_used - len(result.coefficients)
+    assert math.sqrt(float(values.residual @ values.residual) / dof) == pytest.approx(
+        result.residual_std, rel=1e-9
+    )
+
+
+def test_fitted_values_without_intercept_and_on_uneven_time() -> None:
+    time = [0.0, 0.1, 0.15, 1.0, 2.5, 2.6, 4.0, 7.0, 7.01, 9.0, 12.0, 20.0]
+    x = np.arange(12.0)
+    y = 3.0 * x + np.array([1, -1, 2, -2, 0, 1, -1, 0, 2, -2, 1, -1]) * 1e-3
+    project = Project(frame(t=time, x=x, y=y), ProjectMeta(time_column="t"))
+    working = compute(project)
+    result = fit_project(project, "y", ["x"], intercept=False)
+    values = fitted_values(result, working)
+    assert values.fitted.tolist() == (result.coefficient("x").value * x).tolist()
+    assert values.time.tolist() == time
+
+
+def test_fitted_values_on_changed_data_and_errors(flight_data_factory: "FlightDataFactory") -> None:
+    flight = flight_data_factory(fs=16.0, duration=10.0)
+    project = flight_project(flight)
+    result = fit_project(project, "bridge_1", ["load"], t_range=(2.0, 8.0))
+    project.apply(Crop(0.0, 5.0))
+    shorter = fitted_values(result, compute(project))
+    assert shorter.time.min() >= 2.0 and shorter.time.max() < 5.0
+    project.apply(Crop(0.0, 1.0))
+    with pytest.raises(CalibrationError, match="No row in"):
+        fitted_values(result, compute(project))
+    other = Project(frame(t=[0.0, 1.0], z=[1.0, 2.0]), ProjectMeta(time_column="t"))
+    with pytest.raises(CalibrationError, match="no parameter named 'bridge_1'"):
+        fitted_values(result, compute(other))
+    with pytest.raises(CalibrationError, match="calibration result"):
+        fitted_values("result", compute(other))  # type: ignore[arg-type]
+    with pytest.raises(CalibrationError, match="working data"):
+        fitted_values(result, project)  # type: ignore[arg-type]
+
+
+def test_fitted_values_skip_nan_and_inf_rows() -> None:
+    x = np.array([0.0, 1.0, np.nan, 3.0, 4.0, np.inf, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0])
+    y = 2.0 * np.nan_to_num(x, posinf=0.0) + 1.0 + np.tile([1e-3, -1e-3], 6)
+    project = Project(frame(x=x, y=y), ProjectMeta(sample_rate_hz=2.0))
+    result = fit_project(project, "y", ["x"])
+    values = fitted_values(result, compute(project))
+    assert len(values) == 10 == result.n_used
+    assert values.time.tolist() == [0.0, 0.5, 1.5, 2.0, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5]

@@ -27,6 +27,7 @@ import warnings
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, NamedTuple, cast
 
@@ -1234,6 +1235,139 @@ def _topological_order(
             if waiting[user] == 0:
                 heapq.heappush(ready, (index[user], user))
     return result
+
+
+# --- editing support ------------------------------------------------------------------------------------
+
+
+class SpanKind(StrEnum):
+    """What a piece of formula text is, for an editor's colours."""
+
+    NUMBER = "number"
+    NAME = "name"
+    """A bare parameter name."""
+    QUOTED_NAME = "quoted_name"
+    """A parameter name in backticks."""
+    FUNCTION = "function"
+    """A whitelisted function, followed by `(`."""
+    CONSTANT = "constant"
+    KEYWORD = "keyword"
+    """A Python keyword, which the language refuses (`and`, `or`, `not`, `if`...)."""
+    OPERATOR = "operator"
+    BRACKET = "bracket"
+    """`(`, `)` or `,`."""
+    ERROR = "error"
+    """Text that is never valid: an unclosed backtick name, an unknown function, a stray character."""
+
+
+class Span(NamedTuple):
+    """`text[start:end]` is one token of kind `kind`."""
+
+    kind: SpanKind
+    start: int
+    end: int
+
+
+_HIGHLIGHT = re.compile(
+    r"(?P<space>\s+)"
+    r"|(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"|(?P<name>[^\W\d]\w*)"
+    r"|(?P<quoted>`)"
+    r"|(?P<operator>\*\*|<=|>=|==|!=|[-+*/%<>&|~])"
+    r"|(?P<bracket>[(),])"
+)
+
+
+def highlight(text: str) -> tuple[Span, ...]:
+    """Split formula text into spans for highlighting. Works on any text, finished or not; never raises.
+
+    Whitespace is not covered by any span. A name followed by `(` is a function, or an error if the language
+    has no such function. An unclosed backtick name runs to the end of the text as an error.
+    """
+    spans: list[Span] = []
+    i = 0
+    size = len(text)
+    while i < size:
+        match = _HIGHLIGHT.match(text, i)
+        if match is None:
+            spans.append(Span(SpanKind.ERROR, i, i + 1))
+            i += 1
+            continue
+        group = match.lastgroup
+        end = match.end()
+        if group == "quoted":
+            try:
+                _, end = _read_quoted(text, i)
+                spans.append(Span(SpanKind.QUOTED_NAME, i, end))
+            except FormulaError as exc:
+                end = exc.end if exc.end is not None and exc.end > i else size
+                spans.append(Span(SpanKind.ERROR, i, end))
+        elif group == "name":
+            word = match.group()
+            after = text[end:].lstrip()
+            if after.startswith("("):
+                kind = SpanKind.FUNCTION if word in FUNCTIONS else SpanKind.ERROR
+            elif keyword.iskeyword(word):
+                kind = SpanKind.KEYWORD
+            elif word in CONSTANTS:
+                kind = SpanKind.CONSTANT
+            else:
+                kind = SpanKind.NAME
+            spans.append(Span(kind, i, end))
+        elif group == "number":
+            spans.append(Span(SpanKind.NUMBER, i, end))
+        elif group == "operator":
+            spans.append(Span(SpanKind.OPERATOR, i, end))
+        elif group == "bracket":
+            spans.append(Span(SpanKind.BRACKET, i, end))
+        i = end
+    return tuple(spans)
+
+
+@dataclass(frozen=True, slots=True)
+class FormulaCheck:
+    """What `check_formula` found about an edit, without applying it."""
+
+    error: FormulaError | None
+    """Why the edit would be refused; its `position` and `end` mark the text at fault, when there is one."""
+    references: tuple[str, ...]
+    """The parameters the text uses, each once, in order of first appearance; empty if it does not parse."""
+    unknown: tuple[str, ...]
+    """Those of `references` that are neither raw parameters nor defined by another formula yet. Allowed: the
+    formula is computed once they exist."""
+    dependents: tuple[str, ...]
+    """The formulas that use the parameter (under its new name, after a rename)."""
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+def check_formula(formulas: FormulaSet, name: str, text: str, *, original: str | None = None) -> FormulaCheck:
+    """Try giving parameter `name` the formula `text` in `formulas` and report the outcome; nothing changes.
+
+    With `original` set the edit changes that existing formula (renaming it if `name` differs), otherwise it
+    adds a new one. The edit is refused for a name that is empty, raw or already defined, text that does not
+    parse, and a formula that refers to itself or closes a cycle, exactly as the set would refuse it.
+    """
+    try:
+        expression = Expression.parse(text)
+    except FormulaError as exc:
+        return FormulaCheck(exc.with_parameter(name) if name else exc, (), (), ())
+    references = expression.names
+    try:
+        if not isinstance(name, str) or not name.strip():
+            raise FormulaError("the parameter needs a name")
+        if original is None:
+            candidate = formulas.add(name, text)
+        else:
+            renamed = formulas.rename(original, name) if name != original else formulas
+            candidate = renamed.update(name, text)
+    except FormulaError as exc:
+        return FormulaCheck(exc, references, (), ())
+    known = candidate.raw_names | set(candidate)
+    unknown = tuple(used for used in references if used not in known)
+    return FormulaCheck(None, references, unknown, candidate.dependents(name))
 
 
 # --- GRAD v1 formulas -----------------------------------------------------------------------------------
