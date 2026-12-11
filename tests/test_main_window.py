@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import SIGNAL, QSettings
 from PySide6.QtWidgets import QMessageBox, QTabWidget
 from pytestqt.qtbot import QtBot
 
@@ -14,6 +14,9 @@ from grad.core.project import ParameterSource
 from grad.ui import main_window as main_window_module
 from grad.ui import strings
 from grad.ui.main_window import MainWindow, SaveChoice
+from grad.ui.plots.spectrum import SpectrumPlot
+from grad.ui.plots.time_plot import TimePlot
+from grad.ui.plots.xy_plot import XYPlot
 from grad.ui.settings import open_settings
 
 if TYPE_CHECKING:
@@ -79,7 +82,7 @@ def visible_boxes(window: MainWindow) -> list[QMessageBox]:
 
 
 def action_texts(window: MainWindow) -> list[str]:
-    menus = (window.file_menu, window.edit_menu, window.help_menu)
+    menus = (window.file_menu, window.edit_menu, window.plots_menu, window.help_menu)
     return [action.text() for menu in menus for action in menu.actions() if not action.isSeparator()]
 
 
@@ -98,8 +101,10 @@ def test_window_opens_empty(window: MainWindow) -> None:
     assert window.log_dock.windowTitle() == strings.DOCK_PROCESSING_LOG
     assert window.parameter_dock.isVisible() and window.log_dock.isVisible()
     assert isinstance(window.centralWidget(), QTabWidget)
+    assert window.plot_tabs.count() == 1
     assert window.plot_tabs.tabText(0) == strings.PLOTS_TAB
     assert window.plots_placeholder.text() == strings.NO_PROJECT_PLACEHOLDER
+    assert window.plots() == []
     assert action_texts(window) == [
         strings.ACTION_NEW_FROM_FILES,
         strings.ACTION_OPEN,
@@ -110,10 +115,21 @@ def test_window_opens_empty(window: MainWindow) -> None:
         strings.ACTION_QUIT,
         strings.ACTION_UNDO,
         strings.ACTION_REDO,
+        strings.ACTION_NEW_TIME_PLOT,
+        strings.ACTION_NEW_XY_PLOT,
+        strings.ACTION_CLOSE_PLOT,
         strings.ACTION_ABOUT,
         strings.ACTION_OPEN_LOG_FOLDER,
     ]
-    for action in (window.action_save, window.action_save_as, window.action_export, window.action_undo):
+    for action in (
+        window.action_save,
+        window.action_save_as,
+        window.action_export,
+        window.action_undo,
+        window.action_new_time_plot,
+        window.action_new_xy_plot,
+        window.action_close_plot,
+    ):
         assert not action.isEnabled()
     assert window.action_new_from_files.isEnabled() and window.action_open.isEnabled()
     assert not window.action_open.icon().isNull()
@@ -136,7 +152,10 @@ def test_generated_project_opens(window: MainWindow, gradproj_factory: "Gradproj
     assert rows["Сумма мостов"].source is ParameterSource.DERIVED
     assert rows["Мост 1.T"].source is ParameterSource.RAW
     assert all(row.error is None for row in rows.values())
-    assert window.plots_placeholder.text() == strings.PLOTS_PLACEHOLDER
+    assert window.plot_tabs.indexOf(window.plots_placeholder) == -1
+    [plot] = window.plots()
+    assert isinstance(plot, TimePlot)
+    assert window.plot_tabs.tabText(0) == strings.TIME_PLOT_TAB.format(1)
     assert window.action_save.isEnabled() and window.action_export.isEnabled()
     assert window.recent_paths() == [path.absolute()]
 
@@ -560,6 +579,120 @@ def test_new_project_cancelled_or_failing_keeps_the_current_one(
 
 
 # --- help and settings ----------------------------------------------------------------------------------
+
+
+# --- plots ----------------------------------------------------------------------------------------------
+
+
+def tab_texts(window: MainWindow) -> list[str]:
+    return [window.plot_tabs.tabText(index) for index in range(window.plot_tabs.count())]
+
+
+def test_new_and_closed_plot_tabs(window: MainWindow, gradproj_factory: "GradprojFactory") -> None:
+    window.open_path(gradproj_factory())
+    assert window.action_new_time_plot.isEnabled() and window.action_close_plot.isEnabled()
+
+    window.action_new_time_plot.trigger()
+    window.action_new_xy_plot.trigger()
+    assert tab_texts(window) == [
+        strings.TIME_PLOT_TAB.format(1),
+        strings.TIME_PLOT_TAB.format(2),
+        strings.XY_PLOT_TAB.format(1),
+    ]
+    xy = window.plot_tabs.currentWidget()
+    assert isinstance(xy, XYPlot)
+    assert window.plot_tabs.tabsClosable()
+
+    window.action_close_plot.trigger()
+    assert tab_texts(window) == [strings.TIME_PLOT_TAB.format(1), strings.TIME_PLOT_TAB.format(2)]
+    window.plot_tabs.tabCloseRequested.emit(0)
+    window.close_current_plot()
+    assert window.plots() == []
+    assert tab_texts(window) == [strings.PLOTS_TAB]
+    assert window.plots_placeholder.text() == strings.PLOTS_PLACEHOLDER
+    assert not window.action_close_plot.isEnabled()
+    window.close_current_plot()  # the hint tab stays
+    assert tab_texts(window) == [strings.PLOTS_TAB]
+
+    window.new_time_plot()
+    assert tab_texts(window) == [strings.TIME_PLOT_TAB.format(3)]  # numbers are not reused
+
+
+def test_closed_plot_stops_following_the_model(
+    window: MainWindow, gradproj_factory: "GradprojFactory"
+) -> None:
+    window.open_path(gradproj_factory())
+    model = window.model
+
+    def receivers() -> tuple[int, int, int]:
+        return (
+            model.receivers(SIGNAL("project_changed()")),
+            model.receivers(SIGNAL("data_changed()")),
+            model.receivers(SIGNAL("calibrations_changed()")),
+        )
+
+    before = receivers()
+    window.new_xy_plot()
+    assert receivers() == (before[0] + 1, before[1] + 1, before[2] + 1)
+    window.close_current_plot()
+    assert receivers() == before
+    window.close_plot(0)  # the time plot
+    assert receivers() == (before[0] - 1, before[1] - 1, before[2])
+
+
+def test_plot_tabs_follow_the_project(window: MainWindow, gradproj_factory: "GradprojFactory") -> None:
+    window.open_path(gradproj_factory())
+    window.new_xy_plot()
+    window.new_time_plot()
+    assert len(window.plots()) == 3
+
+    window.open_path(gradproj_factory(name="Полёт 13.gradproj"))
+    assert tab_texts(window) == [strings.TIME_PLOT_TAB.format(1)]
+
+    window.model.close()
+    assert window.plots() == []
+    assert tab_texts(window) == [strings.PLOTS_TAB]
+    assert window.plots_placeholder.text() == strings.NO_PROJECT_PLACEHOLDER
+    assert window.new_time_plot() is None and window.new_xy_plot() is None
+    assert not window.action_new_time_plot.isEnabled()
+
+
+def test_time_plot_opens_spectrum_and_reports_status(
+    window: MainWindow, gradproj_factory: "GradprojFactory"
+) -> None:
+    window.open_path(gradproj_factory())
+    [plot] = window.plots()
+    assert isinstance(plot, TimePlot)
+    plot.add_parameters(["sine", "Мост 1.T"])
+    plot.set_range(0.5, 1.5)
+
+    plot.request_spectrum()
+    spectrum = window.plot_tabs.currentWidget()
+    assert isinstance(spectrum, SpectrumPlot)
+    assert spectrum.names == ("sine", "Мост 1.T")
+    assert spectrum.t_range == (0.5, 1.5)
+    assert window.plot_tabs.tabText(1) == strings.SPECTRUM_TAB.format("sine, Мост 1.T")
+    assert window.plot_tabs.tabToolTip(1) == window.plot_tabs.tabText(1)
+
+    plot.status_message.emit("проверка")
+    assert window.statusBar().currentMessage() == "проверка"
+    plot.calibration_range_requested.emit(0.5, 1.5)
+    assert window.calibration_range == (0.5, 1.5)
+
+
+def test_plot_errors_are_shown(
+    window: MainWindow, gradproj_factory: "GradprojFactory", monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    window.open_path(gradproj_factory())
+    shown: list[str] = []
+    monkeypatch.setattr(window, "show_user_message", lambda message: shown.append(message.title))
+    xy = window.new_xy_plot()
+    assert xy is not None
+    assert xy.export_folder == window._last_folder()
+    assert not xy.export_image(tmp_path / "нет папки" / "x.png")
+    assert shown == [strings.IMAGE_ERROR_TITLE.format("x.png")]
+    assert xy.export_image(tmp_path / "x.png")
+    assert xy.export_folder == str(tmp_path)
 
 
 def test_about_box(window: MainWindow) -> None:

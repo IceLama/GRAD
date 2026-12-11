@@ -5,6 +5,7 @@ Only the points in view are drawn, one per point-sized pixel square once there a
 The line comes from a saved `CalibrationResult` whose target is Y and whose only regressor is X.
 """
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -589,11 +590,18 @@ class XYPlot(QWidget):
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(position)
 
+    def detach(self) -> None:
+        """Stop following the model, before the plot is closed."""
+        self.model.project_changed.disconnect(self._on_project_changed)
+        self.model.data_changed.disconnect(self.refresh)
+        self.model.calibrations_changed.disconnect(self._on_calibrations_changed)
+
     def export_image(self, path: Path) -> bool:
         failure = export_image(self.plot, path)
         if failure is not None:
             self.message.emit(failure)
             return False
+        self.export_folder = os.fspath(path.parent)
         self.status_message.emit(strings.STATUS_IMAGE_SAVED.format(path.name))
         return True
 

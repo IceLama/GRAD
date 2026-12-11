@@ -5,6 +5,7 @@ through the model. It redraws by itself on `data_changed`, keeping the view.
 """
 
 import math
+import os
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -948,12 +949,18 @@ class TimePlot(QWidget):
 
     # --- export -------------------------------------------------------------------------------------
 
+    def detach(self) -> None:
+        """Stop following the model, before the plot is closed."""
+        self.model.project_changed.disconnect(self._on_project_changed)
+        self.model.data_changed.disconnect(self.refresh)
+
     def export_image(self, path: Path) -> bool:
         """Save the plot as it is shown now to `path` (PNG or SVG by suffix)."""
         failure = export_image(self.canvas.ci, path)
         if failure is not None:
             self.message.emit(failure)
             return False
+        self.export_folder = os.fspath(path.parent)
         self.status_message.emit(strings.STATUS_IMAGE_SAVED.format(path.name))
         return True
 

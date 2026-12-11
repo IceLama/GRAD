@@ -1,5 +1,6 @@
 """Spectrum tab: core `spectrum` of parameters over a time range, amplitude against frequency."""
 
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -235,11 +236,16 @@ class SpectrumPlot(QWidget):
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(position)
 
+    def detach(self) -> None:
+        """Stop following the model, before the tab is closed."""
+        self.model.data_changed.disconnect(self.refresh)
+
     def export_image(self, path: Path) -> bool:
         failure = export_image(self.plot, path)
         if failure is not None:
             self.message.emit(failure)
             return False
+        self.export_folder = os.fspath(path.parent)
         self.status_message.emit(strings.STATUS_IMAGE_SAVED.format(path.name))
         return True
 
