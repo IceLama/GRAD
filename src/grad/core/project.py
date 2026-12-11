@@ -537,6 +537,24 @@ class Project:
         self._changed(ProjectChange.JOURNAL)
         return resolved
 
+    def apply_all(self, ops: Sequence[Operation]) -> tuple[Operation, ...]:
+        """Append `ops` in order, as one change, and return them as stored.
+
+        Either every operation is appended or, if any of them cannot be applied (`OperationError`), none is
+        and the project is left as it was. Each one is an ordinary journal entry, so Undo takes them back one
+        at a time. An empty `ops` changes nothing.
+        """
+        for op in ops:
+            if not isinstance(op, Operation):
+                raise ProjectValidationError(f"Expected a journal operation, got {op!r}.")
+        resolved = pipeline.try_extend(self, ops)
+        if not resolved:
+            return ()
+        self._journal.extend(resolved)
+        self._redo.clear()
+        self._changed(ProjectChange.JOURNAL)
+        return resolved
+
     def undo(self) -> Operation:
         """Remove the last operation from the journal and return it. Raises `JournalError` if it is empty."""
         if not self._journal:

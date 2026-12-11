@@ -89,8 +89,19 @@ def try_append(project: "Project", op: Operation) -> Operation:
     The result is cached, so the working data with `op` appended costs nothing more to compute.
     Raises `OperationError` if `op` cannot be applied to the current working data.
     """
-    _, journal = _run(project, (*project.journal, op), annotate_last=False)
-    return journal[-1]
+    return try_extend(project, (op,))[0]
+
+
+def try_extend(project: "Project", ops: Sequence[Operation]) -> tuple[Operation, ...]:
+    """Apply `ops` in order after the project's journal and return them resolved; the project is not changed.
+
+    Each operation sees the data as the ones before it left it. Raises `OperationError` if any of them cannot
+    be applied; the message of an operation before the last names its place in the journal.
+    """
+    if not ops:
+        return ()
+    _, journal = _run(project, (*project.journal, *ops), annotate_last=False)
+    return journal[len(project.journal) :]
 
 
 def _evaluate_formulas(

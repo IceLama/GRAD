@@ -443,6 +443,50 @@ def test_failed_apply_leaves_the_project_unchanged() -> None:
     assert changes == []
 
 
+def test_apply_all_appends_every_operation_as_one_change() -> None:
+    project = journal_project()
+    project.apply(Crop(0.0, 1.0))
+    project.undo()
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+
+    stored = project.apply_all([ZeroOffset("Мост 1.T", 0.0, 1.5), ZeroOffset("b c.d", 0.0, 1.0)])
+
+    assert stored == (ZeroOffset("Мост 1.T", 0.0, 1.5, value=1.5), ZeroOffset("b c.d", 0.0, 1.0, value=2.0))
+    assert project.journal == stored
+    assert project.redo_journal == ()
+    assert changes == [ProjectChange.JOURNAL]
+    project.undo()
+    assert project.journal == stored[:1]
+
+
+def test_apply_all_resolves_each_operation_after_the_ones_before_it() -> None:
+    project = journal_project()
+    # The crop leaves rows 0.5 and 1.0, so the offset is the mean of 3 and 5, not of all four values.
+    stored = project.apply_all([Crop(0.5, 1.5), ZeroOffset("b c.d", 0.0, 2.0)])
+    assert stored[1] == ZeroOffset("b c.d", 0.0, 2.0, value=4.0)
+    assert compute(project).df["b c.d"].tolist() == [-1.0, 1.0]
+
+
+def test_apply_all_appends_nothing_if_one_operation_fails() -> None:
+    project = journal_project()
+    project.mark_saved(datetime(2026, 1, 1, tzinfo=UTC))
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+
+    with pytest.raises(OperationError, match="Journal operation 1 of 2"):
+        project.apply_all([ZeroOffset("нет", 0.0, 1.0), ZeroOffset("b c.d", 0.0, 1.0)])
+    with pytest.raises(OperationError, match="no samples"):
+        project.apply_all([ZeroOffset("b c.d", 0.0, 1.0), ZeroOffset("Мост 1.T", 5.0, 6.0)])
+    with pytest.raises(ProjectValidationError, match="Expected a journal operation"):
+        project.apply_all([Crop(0.0, 1.0), "crop"])  # type: ignore[list-item]
+    assert project.apply_all([]) == ()
+
+    assert project.journal == ()
+    assert not project.dirty
+    assert changes == []
+
+
 def test_undo_and_redo() -> None:
     project = journal_project()
     a, b = ShiftSamples(["b c.d"], 1), Crop(0.0, 1.0)
