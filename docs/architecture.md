@@ -285,6 +285,27 @@ Tabs are not saved in the project yet.
   amplitude, with the peak frequency and amplitude; errors (no sample rate, a gap) are shown in the tab.
 - Plots export the current view to PNG and SVG.
 
+## Packaging and release
+
+GRAD ships to Windows users as a PyInstaller one-folder bundle: `GRAD.exe` next to an `_internal` folder,
+zipped. Nothing is installed and nothing is written next to the exe; settings and logs stay in the user data
+folder as when running from source.
+
+- **Spec**: `packaging/grad.spec`, built with `uv run --group build pyinstaller packaging/grad.spec`. The entry
+  script `packaging/launcher.py` only calls `grad.ui.app.main`. The bundle is windowed (no console), without
+  UPX, and carries a Windows version resource made from the package version.
+- **What the bundle must carry**, because it is found at run time rather than by import analysis: the files in
+  `grad.resources` (still read through `importlib.resources`), the `grad` package metadata (`grad.__version__`
+  reads `importlib.metadata`; without it the exe would report `0+unknown`), and the Qt plugins of the modules
+  in use, which PyInstaller's PySide6 hooks add. The spec fails the build when the Windows platform plugin is
+  missing.
+- **Icon**: `packaging/grad.ico`, made from `grad/resources/icons/logo.png` by `tools/make_icon.py`.
+- **Release** (`.github/workflows/release.yml`): a tag `v2.*` runs the CI checks, checks that the tag names the
+  package version (`v2.0.0`, or `v2.0.0-rc.1` for a pre-release of it), builds on Windows, starts the built exe
+  on a generated project (`tools/smoke_test_bundle.py` checks the log and the recent-projects list), zips it as
+  `GRAD-<version>-windows-x64.zip` and attaches it to a GitHub Release whose notes are the version's section of
+  `CHANGELOG.md`. A tag with a suffix makes a pre-release. Run by hand, the workflow builds without releasing.
+
 ## What this design removes from v1
 
 | v1 problem | v2 answer |

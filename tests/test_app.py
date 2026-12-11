@@ -17,7 +17,15 @@ import grad
 from grad.core.operations import CutRange
 from grad.ui import app as app_module
 from grad.ui import strings
-from grad.ui.app import ExceptionHook, close_logging, main, run, setup_logging
+from grad.ui.app import (
+    ExceptionHook,
+    close_logging,
+    main,
+    restore_arguments,
+    run,
+    setup_logging,
+    shield_arguments,
+)
 from grad.ui.icons import ICON_NAMES, icon
 from grad.ui.main_window import MainWindow
 from grad.ui.settings import open_settings
@@ -265,6 +273,26 @@ def test_help_and_bad_options_need_no_window(capsys: pytest.CaptureFixture[str])
     # Qt options before --version are not mistaken for the project file.
     assert run(["-platform", "offscreen", "--version"]) == 0
     assert capsys.readouterr().out == f"GRAD {grad.__version__}\n"
+
+
+def test_non_ascii_arguments_are_shielded_from_qt() -> None:
+    project = r"C:\Данные\Полёт 12, v1.0.gradproj"
+    arguments = ["C:\\Пользователи\\GRAD.exe", "-platform", "offscreen", project, "plain.gradproj", "日本"]
+    shielded, originals = shield_arguments(arguments)
+    assert all(argument.isascii() for argument in shielded)
+    assert shielded[1:3] == ["-platform", "offscreen"] and shielded[4] == "plain.gradproj"
+    assert restore_arguments(shielded, originals) == arguments
+
+    # Qt takes out its own options and leaves the rest in order.
+    left_by_qt = [shielded[0], shielded[3], shielded[4], shielded[5]]
+    assert restore_arguments(left_by_qt[1:], originals) == [project, "plain.gradproj", "日本"]
+
+
+def test_ascii_arguments_pass_unchanged() -> None:
+    arguments = ["grad", "-style", "fusion", "C:\\data\\flight 1.gradproj"]
+    assert shield_arguments(arguments) == (arguments, {})
+    assert shield_arguments([]) == ([], {})
+    assert restore_arguments(["x"], {}) == ["x"]
 
 
 def test_run_opens_the_window_with_a_project(

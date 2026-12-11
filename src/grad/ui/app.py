@@ -158,6 +158,36 @@ class ExceptionHook(QObject):
 
 # --- entry point ----------------------------------------------------------------------------------------
 
+#: Stands in for a non-ASCII argument while Qt reads the command line. `<` and `>` cannot be in a Windows
+#: file name, so no real argument looks like it.
+ARGUMENT_PLACEHOLDER = "<grad-argument-{}>"
+
+
+def shield_arguments(arguments: Sequence[str]) -> tuple[list[str], dict[str, str]]:
+    """`arguments` with every non-ASCII one replaced by a placeholder, and the placeholders' originals.
+
+    PySide6 hands the arguments to Qt as UTF-8, but Qt on Windows decodes them with the ANSI code page, so a
+    Cyrillic project path (`grad Полёт.gradproj`, or a file dropped on GRAD.exe) came back from
+    `QApplication.arguments()` garbled and could not be opened. Qt only needs to recognise its own options,
+    which are ASCII; `restore_arguments` turns what it leaves back into the original text. A Qt option whose
+    value is not ASCII (such as `-stylesheet Стиль.qss`) gets the placeholder instead of its value.
+    """
+    shielded: list[str] = []
+    originals: dict[str, str] = {}
+    for index, argument in enumerate(arguments):
+        if argument.isascii():
+            shielded.append(argument)
+        else:
+            placeholder = ARGUMENT_PLACEHOLDER.format(index)
+            originals[placeholder] = argument
+            shielded.append(placeholder)
+    return shielded, originals
+
+
+def restore_arguments(arguments: Sequence[str], originals: dict[str, str]) -> list[str]:
+    """`arguments` (what Qt left of the `shield_arguments` list) with the placeholders put back."""
+    return [originals.get(argument, argument) for argument in arguments]
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="grad", description=strings.CLI_DESCRIPTION)
@@ -189,8 +219,9 @@ def run(argv: Sequence[str], *, data_dir: Path | None = None) -> int:
     if isinstance(existing, QApplication):
         app = existing
     else:
-        app = QApplication([sys.argv[0] if sys.argv else "grad", *arguments])
-        arguments = app.arguments()[1:]  # what Qt left
+        shielded, originals = shield_arguments([sys.argv[0] if sys.argv else "grad", *arguments])
+        app = QApplication(shielded)
+        arguments = restore_arguments(app.arguments()[1:], originals)  # what Qt left
     args = _parser().parse_args(arguments)
     app.setWindowIcon(icon("logo"))
 

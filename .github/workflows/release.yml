@@ -1,0 +1,149 @@
+name: Release
+
+# A tag v2.* (v2.0.0, or v2.0.0-rc.1 for a pre-release) runs the CI checks, builds the Windows bundle, starts it
+# on a project, zips it and attaches the zip to a GitHub Release for the tag. Run by hand (Actions > Release >
+# Run workflow), it builds and uploads the zip as a workflow artifact without releasing.
+# See docs/architecture.md, "Packaging and release".
+
+on:
+  push:
+    tags: ["v2.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      label: ${{ steps.version.outputs.label }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      asset: ${{ steps.version.outputs.asset }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag, package version and CHANGELOG agree
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            label="${GITHUB_REF_NAME#v}"
+            if [[ "$label" != "$version" && "$label" != "$version"-* ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not name the package version $version: use v$version or v$version-<suffix> (e.g. v$version-rc.1), or change the version in pyproject.toml."
+              exit 1
+            fi
+          else
+            label="$version-dev.${GITHUB_SHA::7}"
+          fi
+          if ! grep -qF "## [$version]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## [$version]'; its text becomes the release notes."
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$label" == *-* ]]; then prerelease=true; fi
+          {
+            echo "version=$version"
+            echo "label=$label"
+            echo "prerelease=$prerelease"
+            echo "asset=GRAD-$label-windows-x64"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $version, release $label (pre-release: $prerelease)"
+
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Windows bundle
+    needs: [version, checks]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # make_test_project and the smoke test print Cyrillic paths; the runner's console code page cannot.
+      PYTHONUTF8: "1"
+      ASSET: ${{ needs.version.outputs.asset }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Install dependencies
+        run: uv sync --locked --group build
+
+      - name: Build the bundle
+        run: uv run --no-sync pyinstaller packaging/grad.spec --noconfirm --clean
+
+      - name: Start the bundle on a project
+        run: |
+          $project = Join-Path $env:RUNNER_TEMP "Проверка запуска.gradproj"
+          uv run --no-sync python tools/make_test_project.py --hours 0.05 --rate 100 --out $project
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync python tools/smoke_test_bundle.py dist/GRAD/GRAD.exe $project --version "${{ needs.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Zip
+        working-directory: dist
+        run: |
+          Rename-Item GRAD $env:ASSET
+          7z a -tzip -mx=7 "$env:ASSET.zip" $env:ASSET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash "$env:ASSET.zip" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/$env:ASSET.zip.sha256", "$hash *$env:ASSET.zip`n")
+          Get-ChildItem "$env:ASSET.zip*" | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: |
+            dist/${{ env.ASSET }}.zip
+            dist/${{ env.ASSET }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      LABEL: ${{ needs.version.outputs.label }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.version.outputs.asset }}
+          path: assets
+
+      - name: Release notes from CHANGELOG
+        run: |
+          awk -v heading="## [$VERSION]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [[ "$PRERELEASE" == "true" ]]; then
+            { printf '%s\n\n' "Pre-release $LABEL for testing; the notes below are for $VERSION."; cat notes.md; } > notes-pre.md
+            mv notes-pre.md notes.md
+          fi
+          cat notes.md
+
+      - name: Create or update the release
+        run: |
+          flags=()
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            # A re-run: replace the files of the release made by the first run.
+            gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --title "GRAD $LABEL" --notes-file notes.md "${flags[@]}"
+          fi
