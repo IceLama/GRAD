@@ -239,3 +239,19 @@ class LegacyFormulaError(FormulaError):
             f"it is a GRAD v1 formula that could not be translated{detail}; rewrite it in the new syntax",
             parameter=parameter,
         )
+
+
+class CalibrationError(GradError):
+    """A regression cannot be computed, or a calibration result is invalid.
+
+    For example: an unknown or repeated parameter, a time range without samples, no more usable rows than
+    coefficients, exactly collinear regressors, a constant target, or a damaged saved result.
+    """
+
+
+class AnalysisError(GradError):
+    """Range statistics or a spectrum cannot be computed.
+
+    For example: a time range without samples or values, an unknown sample rate, NaN in the range, or time
+    steps that do not match the sample rate.
+    """
