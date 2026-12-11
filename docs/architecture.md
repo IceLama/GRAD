@@ -35,8 +35,40 @@ A project consists of:
   correction) are stored in the record too, so a replay reproduces exactly what the user saw.
 - **Formulas**: a mapping `parameter name -> expression` that defines **derived** parameters only.
   Formulas never overwrite raw parameters. Expressions are parsed into an AST and evaluated by our own
-  interpreter with a whitelist of functions; user text is never passed to `eval`/`exec`.
+  interpreter with a whitelist of functions; user text is never passed to `eval`/`exec`. See
+  [Formulas](#formulas). Formula edits are changes to this mapping, not journal operations.
 - **Calibrations**: saved regression setups and their results (inputs, range, coefficients, statistics).
+
+## Formulas
+
+A formula is one expression in a subset of Python syntax, parsed with `ast.parse(mode="eval")` and checked
+node by node; anything not listed here is refused with the offending token and its position in the text.
+
+- **Values**: numbers; parameter names, bare when they are identifiers, otherwise in backticks
+  (`` `Ny.1` ``, `` `M изг` ``; a backtick inside a name is written twice). Constants `pi` and `e`. A bare
+  name that is a Python keyword, `pi`, `e` or starts with `__` needs backticks to mean a parameter.
+- **Operators**: `+ - * / ** %`, unary minus, comparisons (chains like `0 < x < 1` allowed), `& | ~` for
+  element-wise logic on conditions, parentheses. `and`/`or`/`not` are refused with a hint to use `& | ~`.
+  `&` and `|` bind tighter than comparisons, as in Python, so their operands must be conditions: the error
+  for `a > 0 & b < 1` asks for parentheses.
+- **Functions** (numpy, element-wise): `sin cos tan arcsin arccos arctan arctan2 sinh cosh tanh sqrt abs exp
+  log log10 floor ceil round(x, n) min(a, b) max(a, b) clip(x, lo, hi) where(cond, a, b) deg2rad rad2deg`,
+  and `between(t1, t2)`, the mask `t1 <= time < t2` over the working time axis.
+- **Evaluation**: float64 arrays, scalars broadcast, IEEE results (division by zero gives inf or NaN, NaN
+  propagates through `min`/`max`), no rounding. A condition used as a value counts as 1.0 or 0.0.
+- **Dependencies** come from the names a formula refers to. Formulas are evaluated in topological order, so
+  the order they were added in does not matter. Adding or changing a formula is refused if its text does not
+  parse, if it targets a raw parameter, or if it refers to itself or closes a cycle (the error shows the
+  cycle path). Unknown names are allowed at that point, so a formula may be added before the one it uses.
+- **Evaluation errors are per formula**: a formula that cannot be evaluated (unknown name, cycle in a loaded
+  file, text that does not parse) and every formula depending on it are left out of the working data and
+  listed with their errors; all other formulas are still computed.
+- **Rename** of a parameter rewrites every formula that refers to it, changing only the name in place.
+- **Legacy formulas**: GRAD v1 formulas (pandas `eval` text such as `A + B`, or Python statements
+  `data.loc[:, 'X'] = np.where(...)` that v1 ran through `exec`) are translated into this syntax where the
+  meaning carries over exactly; v1's `>`/`<=` time bounds are kept as written rather than rewritten with
+  `between`. A v1 formula that cannot be translated is kept as text, flagged as legacy, never evaluated, and
+  reported as an error so the UI can show it for manual translation.
 
 ## Pipeline
 
@@ -45,7 +77,8 @@ raw data + time ──> apply journal (in order) ──> evaluate formulas (depe
 ```
 
 - Working data is always *computed*: `working = pipeline(raw, journal, formulas)`. It is a cache, never saved.
-  It holds the data, the time axis and the processing log (one line per journal operation).
+  It holds the data, the time axis, the processing log (one line per journal operation) and the errors of
+  formulas that could not be evaluated.
 - The time axis is the time column, or `i / sample_rate` when there is none. Operations transform data and
   time together: cutting a range removes rows from both, splicing the cut shifts the time of later rows.
   While the journal runs, the time column is not an ordinary parameter: operations cannot target it, and it
@@ -58,8 +91,9 @@ raw data + time ──> apply journal (in order) ──> evaluate formulas (depe
   error and never enters the journal.
 - Journal results are cached per journal prefix, so undo, redo and appending one operation recompute at most
   one operation instead of replaying the whole journal.
-- Formulas are evaluated in topological order of their references; cycles and unknown names are
-  reported as errors naming the parameter, not as silent failures.
+- Formulas are evaluated after the journal, in topological order of their references, over the working
+  data (the time column included); cycles and unknown names are reported as errors naming the parameter,
+  not as silent failures.
 - Values are never rounded in storage or computation. Rounding happens only at display time, by
   significant digits (e.g. `.6g`).
 
@@ -71,6 +105,8 @@ A ZIP archive (stored, no compression; parquet is already compressed) containing
 - `project.json`: `schema_version`, `meta`, `parameters`, `formulas`, `journal`, `calibrations`.
   Each journal entry is `{"op": "<kind>", ...arguments}`; an entry of unknown kind makes the file unreadable
   instead of being dropped, because skipping an operation would silently change the data.
+  `formulas` maps each derived parameter to its formula text; a legacy (untranslated v1) formula is stored
+  as `{"legacy": "<v1 text>"}` so the flag survives saving.
 
 Opening a project reads both entries and runs the pipeline. `schema_version` allows forward migrations.
 CSV is used only for import and export, never as the project format.
