@@ -29,6 +29,9 @@ A project consists of:
   time origin, units, and anything else describing the recording. Nothing about the recording is hardcoded.
   The time column is always float64 seconds; clock times (`HH:MM:SS`, date and time) are converted to seconds
   since midnight, and the calendar date of that midnight, when the source has one, is the time origin.
+  The `clock_time` flag records that the time column holds such clock time, so plots can label the time of day;
+  it is false for plain seconds and for projects without a time column. Merging inputs whose time columns
+  disagree on it is refused when their times are combined (one after another, or side by side on time).
 - **Parameters**: the list of parameter names with per-parameter info (origin raw/derived, unit, display name).
 - **Journal**: an ordered list of operations (e.g. rename, delete parameter, time shift, cut range,
   fill gaps). Each operation is a small serialisable record with its arguments, not a data snapshot.
@@ -182,7 +185,8 @@ CSV loader reads back with its default options and gets the same numbers:
   a `GradError` becomes a `UserMessage` (a Russian heading chosen by action and error type, with core's
   English message under it) sent by the `error` signal, and the method returns False. Other exceptions
   are bugs and are not caught there.
-- **Main window**: parameter list (left dock), plot tabs (centre), processing log with Undo/Redo (right dock).
+- **Main window**: parameter list (left dock), plot tabs (centre; see [Plots](#plots)), processing log with
+  Undo/Redo (right dock).
   Opening, creating or closing with unsaved changes asks Save / Don't save / Cancel. Save on a project
   without a file runs Save as; cancelling it, or a failed save, cancels the whole action. The current project
   is replaced only after the new one has loaded.
@@ -191,6 +195,35 @@ CSV loader reads back with its default options and gets the same numbers:
   the message and a button that copies the details. The dialog is not blocking, and errors that arrive while
   it is open are added to it, so an exception in a slot never closes the application.
 - **Settings** (recent files, window layout) live in `settings.ini` in the same user data folder.
+
+## Plots
+
+Plot widgets live in `grad.ui.plots`. They read `ProjectModel.working()` and change data only by appending
+operations through `ProjectModel`, and they redraw by themselves on `data_changed`, keeping the view; there is
+never a "redraw" button or message.
+
+- **Time plot** (`time_plot.py`): time on X from the working data's time axis (`Project.time()` after the
+  journal, so cut and cropped data line up). Stacked mode puts one row per parameter, with X axes linked and
+  each row's Y axis labelled with name and unit; overlay mode puts several parameters on one Y axis with a
+  legend. Parameters are added by dropping them from the parameter list. A trace whose parameter is missing
+  from the working data (formula error, removed) stays listed, empty, with the reason, and comes back with
+  the data. With `clock_time` set the time axis is labelled `HH:MM:SS`; a toggle switches to seconds.
+- **Large records**: every curve uses pyqtgraph's clip-to-view and peak downsampling. Above a few points per
+  pixel the curve is also fed from a min/max pyramid (`decimation.py`, numpy only) built once per data change,
+  so a pan or zoom never touches every sample; every local minimum and maximum stays visible. This is display
+  only: stored values are never changed, and readouts use the full data.
+- **Crosshair**: one vertical line across all rows; a value panel shows the time and each parameter's value at
+  the nearest sample, also before the first and after the last sample (the end sample is shown).
+- **Range**: right-drag or the toolbar button selects a half-open range `t1 <= t < t2` on every row. A side
+  panel shows core `range_stats` for each parameter; a range without values shows core's message in that row.
+  Range actions append journal operations: Cut (gap or splice) and Crop act on every parameter; Zero offset
+  acts on the ticked parameters, one `ZeroOffset` each, all checked before any is appended. Spectrum opens a
+  spectrum tab; Send to calibration hands the range to the calibration panel.
+- **XY plot** (`xy_plot.py`): one parameter against another as points, with an optional fitted line from a
+  saved calibration result whose target and single regressor are the plotted parameters.
+- **Spectrum** (`spectrum.py`): core `spectrum` of each chosen parameter over the range, linear or log
+  amplitude, with the peak frequency and amplitude; errors (no sample rate, a gap) are shown in the tab.
+- Plots export the current view to PNG and SVG.
 
 ## What this design removes from v1
 
