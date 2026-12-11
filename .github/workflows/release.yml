@@ -128,7 +128,7 @@ jobs:
         run: |
           awk -v heading="## [$VERSION]" '
             index($0, heading) == 1 { found = 1; next }
-            found && /^## \[/ { exit }
+            found && (/^## \[/ || /^\[[^]]+\]: /) { exit }
             found { print }
           ' CHANGELOG.md > notes.md
           if [[ "$PRERELEASE" == "true" ]]; then
