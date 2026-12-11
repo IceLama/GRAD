@@ -255,3 +255,8 @@ class AnalysisError(GradError):
     For example: a time range without samples or values, an unknown sample rate, NaN in the range, or time
     steps that do not match the sample rate.
     """
+
+
+class ExportError(GradError):
+    """Data cannot be exported as asked: an unknown or repeated parameter, nothing chosen, a name with a line
+    break."""
