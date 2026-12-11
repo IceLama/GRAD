@@ -1,6 +1,6 @@
 [project]
 name = "grad"
-version = "2.0.0.dev0"
+version = "2.0.0"
 description = "Flight-test data processing and strain-gauge calibration"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -25,6 +25,10 @@ dev = [
     "pytest-qt>=4.4",
     "ruff>=0.8",
 ]
+# Windows bundle: `uv run --group build pyinstaller packaging/grad.spec` (see docs/architecture.md).
+build = [
+    "pyinstaller>=6.22",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -36,7 +40,7 @@ packages = ["src/grad"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
-src = ["src", "tests", "tools"]
+src = ["src", "tests", "tools", "packaging"]
 extend-exclude = ["legacy"]
 
 [tool.ruff.lint]
@@ -54,7 +58,7 @@ xfail_strict = true
 qt_api = "pyside6"
 
 [tool.pyright]
-include = ["src", "tests", "tools"]
+include = ["src", "tests", "tools", "packaging"]
 extraPaths = ["tools"]
 exclude = ["legacy", "**/__pycache__", ".venv"]
 pythonVersion = "3.12"
