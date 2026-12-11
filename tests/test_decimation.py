@@ -5,8 +5,10 @@ from grad.ui.plots.decimation import (
     FACTOR,
     MIN_BLOCKS,
     RAW_SAMPLES_PER_PIXEL,
+    XY_DRAW_ALL,
     MinMaxPyramid,
     is_sorted_time,
+    thin_to_pixels,
     time_gaps,
 )
 
@@ -180,3 +182,54 @@ def test_given_sorted_flag_and_gaps_are_used() -> None:
     assert pyramid.gaps.tolist() == [10]
     unsorted = MinMaxPyramid(x, x, is_sorted=False, gaps=np.array([10]))
     assert unsorted.gaps.size == 0 and unsorted.levels == ()
+
+
+# --- XY thinning ----------------------------------------------------------------------------------------
+
+
+def test_few_xy_points_are_all_drawn_except_empty_ones() -> None:
+    x = np.array([0.0, 1.0, np.nan, 2.0, np.inf, 1.0])
+    y = np.array([0.0, 1.0, 1.0, np.nan, 1.0, 1.0])
+    chosen = thin_to_pixels(x, y, (0.0, 2.0), (0.0, 2.0), (100, 100))
+    np.testing.assert_array_equal(chosen.indices, [0, 1, 5])  # duplicates kept while few
+    assert chosen.in_view == 3
+    assert not chosen.thinned
+
+
+def test_many_xy_points_keep_one_per_cell_and_every_outlier() -> None:
+    rng = np.random.default_rng(1)
+    n = 200_000
+    x = rng.normal(size=n)
+    y = 2.0 * x + rng.normal(scale=0.1, size=n)
+    x[123_456], y[123_456] = 0.0, 7.5  # far from the band
+    size = (400, 300)
+    chosen = thin_to_pixels(x, y, (-5.0, 5.0), (-10.0, 10.0), size)
+    assert chosen.thinned
+    assert chosen.in_view == int(((np.abs(x) <= 5) & (np.abs(y) <= 10)).sum())
+    assert chosen.indices.size < 200 * 150  # at most one per 2 x 2 cell
+    assert 123_456 in chosen.indices
+    assert np.all(np.diff(chosen.indices) > 0)
+    cells = np.floor((x[chosen.indices] + 5.0) / 10.0 * 200) * 150 + np.floor(
+        (y[chosen.indices] + 10.0) / 20.0 * 150
+    )
+    assert np.unique(cells).size == cells.size
+    # Every occupied cell keeps a point.
+    inside = (np.abs(x) <= 5) & (np.abs(y) <= 10)
+    occupied = np.floor((x[inside] + 5.0) / 10.0 * 200) * 150 + np.floor((y[inside] + 10.0) / 20.0 * 150)
+    assert np.unique(occupied).size == cells.size
+
+
+def test_xy_points_outside_the_view_are_not_drawn() -> None:
+    x = np.linspace(0.0, 10.0, XY_DRAW_ALL * 3)
+    chosen = thin_to_pixels(x, x, (2.0, 3.0), (2.0, 3.0), (500, 500))
+    assert chosen.in_view == int(((x >= 2.0) & (x <= 3.0)).sum())
+    assert not chosen.thinned
+    assert x[chosen.indices].min() >= 2.0 and x[chosen.indices].max() <= 3.0
+
+
+def test_xy_thinning_of_a_flat_view_and_empty_input() -> None:
+    x = np.zeros(XY_DRAW_ALL + 10)
+    chosen = thin_to_pixels(x, x, (0.0, 0.0), (0.0, 0.0), (10, 10))
+    assert chosen.indices.size == x.size  # nothing to spread over pixels: draw all
+    empty = thin_to_pixels(np.empty(0), np.empty(0), (0.0, 1.0), (0.0, 1.0), (10, 10))
+    assert empty.indices.size == 0 and empty.in_view == 0

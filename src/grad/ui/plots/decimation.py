@@ -2,16 +2,18 @@
 
 Drawing every sample of a 2-hour, 100 Hz record on every pan would cost far more than the screen can show.
 `MinMaxPyramid` keeps, for blocks of `FACTOR**k` consecutive samples, each block's minimum and maximum; it is
-built once per data change. `view` returns raw samples when few are visible, otherwise the coarsest level that
-still has at least one block per pixel, merged to one or two blocks per pixel, each drawn as a vertical stroke from the block's minimum to its maximum at
-the time of its first sample. Every local minimum and maximum therefore stays visible. The line is broken at
-empty values (NaN) and where time jumps (a range cut out with a gap), so gaps stay visible too.
+built once per data change. `view` returns raw samples when few are visible, otherwise the coarsest level
+that still has at least one block per pixel, merged to one or two blocks per pixel, each drawn as a vertical
+stroke from the block's minimum to its maximum at the time of its first sample. Every local minimum and
+maximum therefore stays visible. The line is broken at empty values (NaN) and where time jumps (a range cut
+out with a gap), so gaps stay visible too.
 
 This is display only: it never changes the data, and readouts (crosshair, statistics) use the full arrays.
 Numpy only, no Qt, so it can be tested on its own.
 """
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -21,8 +23,8 @@ FACTOR = 4
 MIN_BLOCKS = 16
 #: Raw samples are drawn while at most this many fall on one pixel.
 RAW_SAMPLES_PER_PIXEL = 4
-#: A time step longer than this many typical (median) steps is a gap, and the line is broken there. One missing
-#: sample makes a step of 2; jitter in rounded time stamps stays well below 1.5.
+#: A time step longer than this many typical (median) steps is a gap, and the line is broken there. One
+#: missing sample makes a step of 2; jitter in rounded time stamps stays well below 1.5.
 GAP_RATIO = 1.5
 
 
@@ -52,7 +54,8 @@ def is_sorted_time(x: np.ndarray) -> bool:
 
 
 def time_gaps(x: np.ndarray) -> np.ndarray:
-    """Indices `i` of sorted time `x` where the step to `i + 1` is a gap: longer than `GAP_RATIO` median steps."""
+    """Indices `i` of sorted time `x` where the step to `i + 1` is a gap, longer than `GAP_RATIO` median
+    steps."""
     if len(x) < 3:
         return np.empty(0, dtype=np.intp)
     steps = np.diff(x)
@@ -72,8 +75,8 @@ class MinMaxPyramid:
     def __init__(
         self, x: np.ndarray, y: np.ndarray, *, is_sorted: bool | None = None, gaps: np.ndarray | None = None
     ) -> None:
-        """`is_sorted` and `gaps`, if given, are `is_sorted_time(x)` and `time_gaps(x)` computed by the caller,
-        once for many parameters on the same time axis."""
+        """`is_sorted` and `gaps`, if given, are `is_sorted_time(x)` and `time_gaps(x)` computed by the
+        caller, once for many parameters on the same time axis."""
         x = np.asarray(x, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64)
         if x.shape != y.shape or x.ndim != 1:
@@ -102,8 +105,8 @@ class MinMaxPyramid:
         """Points to draw for the visible time range `[x0, x1]` on a plot `pixels` wide: `(x, y, connect)`.
 
         `connect[i]` says whether point `i` is joined to point `i + 1` (False at NaN and at time gaps), as
-        pyqtgraph's `connect` array expects. One sample (or block) beyond each edge is included, so the line runs
-        to the border of the plot.
+        pyqtgraph's `connect` array expects. One sample (or block) beyond each edge is included, so the line
+        runs to the border of the plot.
         """
         n = len(self.x)
         if not self.is_sorted or n == 0:
@@ -155,3 +158,47 @@ def _finite_links(y: np.ndarray) -> np.ndarray:
     if len(connect):
         connect[-1] = False
     return connect
+
+
+#: Below this many points in view, an XY plot draws every one.
+XY_DRAW_ALL = 20_000
+
+
+class Thinned(NamedTuple):
+    """Points of an XY plot to draw: `indices`, out of `in_view` points inside the view."""
+
+    indices: np.ndarray
+    in_view: int
+
+    @property
+    def thinned(self) -> bool:
+        """True if some points in view are left out because others hide them."""
+        return int(self.indices.size) < self.in_view
+
+
+def thin_to_pixels(
+    x: np.ndarray,
+    y: np.ndarray,
+    x_range: tuple[float, float],
+    y_range: tuple[float, float],
+    size: tuple[float, float],
+    cell: int = 2,
+) -> Thinned:
+    """The points of an XY plot to draw: those in view, one per `cell` x `cell` pixel square.
+
+    A square with any point in it keeps one (the first), so nothing visible is lost, outliers included; only
+    points hidden under others are left out. When few points are in view (`XY_DRAW_ALL`), all of them are
+    kept. NaN and infinite points are never drawn. `size` is the view's size in pixels.
+    """
+    (x0, x1), (y0, y1) = x_range, y_range
+    inside = np.isfinite(x) & np.isfinite(y) & (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+    indices = np.flatnonzero(inside)
+    if indices.size <= XY_DRAW_ALL or not (x1 > x0 and y1 > y0):
+        return Thinned(indices, int(indices.size))
+    width, height = max(int(size[0]) // cell, 1), max(int(size[1]) // cell, 1)
+    column = np.minimum(((x[indices] - x0) / (x1 - x0) * width).astype(np.int64), width - 1)
+    row = np.minimum(((y[indices] - y0) / (y1 - y0) * height).astype(np.int64), height - 1)
+    # One pass instead of a sort: writing in reverse leaves each cell holding its first point.
+    first = np.full(width * height, -1, dtype=np.int64)
+    first[(column * height + row)[::-1]] = indices[::-1]
+    return Thinned(np.sort(first[first >= 0]), int(indices.size))

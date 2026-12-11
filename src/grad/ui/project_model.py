@@ -79,9 +79,10 @@ class ProjectModel(QObject):
     - `journal_changed`: the journal or the redo list changed.
     - `dirty_changed(bool)`: the project got unsaved changes, or was saved.
     - `file_changed`: the project's file changed (open, Save as, new project).
+    - `calibrations_changed`: a calibration result was added to or removed from the current project.
     - `error(UserMessage)`: a core error to show the user.
 
-    A new current project emits all of them except `error`, `project_changed` first.
+    A new current project emits all of them but `calibrations_changed` and `error`, `project_changed` first.
     """
 
     project_changed = Signal()
@@ -89,6 +90,7 @@ class ProjectModel(QObject):
     journal_changed = Signal()
     dirty_changed = Signal(bool)
     file_changed = Signal()
+    calibrations_changed = Signal()
     error = Signal(object)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -324,6 +326,8 @@ class ProjectModel(QObject):
             self.journal_changed.emit()
         if change in _DATA_CHANGES:
             self.data_changed.emit()
+        if change is ProjectChange.CALIBRATIONS:
+            self.calibrations_changed.emit()
         self._sync_dirty()
 
     def _sync_dirty(self) -> None:

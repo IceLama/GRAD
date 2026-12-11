@@ -8,6 +8,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from grad.core import errors
+from grad.core.calibration import Provenance, fit
 from grad.core.errors import GradError
 from grad.core.loaders.csv import CsvOptions
 from grad.core.operations import CutRange, ShiftSamples, ZeroOffset
@@ -276,6 +277,27 @@ def test_apply_all_is_one_change_or_none(
     assert recorder.events == []
     assert [m.title for m in recorder.messages] == [strings.ERROR_APPLY]
     assert "нет такого" in recorder.messages[0].detail
+
+
+def test_calibration_changes_are_signalled(
+    model: ProjectModel, recorder: Recorder, gradproj_factory: "GradprojFactory"
+) -> None:
+    model.open(gradproj_factory())
+    project, working = model.project, model.working()
+    assert project is not None and working is not None
+    changes: list[str] = []
+    model.calibrations_changed.connect(lambda: changes.append("calibrations"))
+    recorder.clear()
+    result = fit(working, "Мост 1.T", ["bridge 2 (raw).v"], provenance=Provenance.of(project))
+
+    project.add_calibration(result)
+    assert changes == ["calibrations"]
+    assert recorder.events == ["dirty"]  # the working data does not depend on calibrations
+    project.remove_calibration(0)
+    assert changes == ["calibrations", "calibrations"]
+
+    model.close()
+    assert changes == ["calibrations", "calibrations"]
 
 
 def test_methods_need_a_project(model: ProjectModel) -> None:
