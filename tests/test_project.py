@@ -159,6 +159,15 @@ def test_time_origin_must_be_a_datetime(origin: object) -> None:
         ProjectMeta(time_origin=origin)  # type: ignore[arg-type]
 
 
+def test_clock_time_is_a_flag_that_needs_a_time_column() -> None:
+    assert ProjectMeta().clock_time is False
+    assert ProjectMeta(time_column="Время", clock_time=True).clock_time is True
+    with pytest.raises(ProjectValidationError, match="Clock time must be true or false"):
+        ProjectMeta(time_column="Время", clock_time=1)  # type: ignore[arg-type]
+    with pytest.raises(ProjectValidationError, match="has a time column"):
+        ProjectMeta(clock_time=True)
+
+
 def test_extra_fields_must_not_shadow_known_keys() -> None:
     with pytest.raises(ProjectValidationError, match="reserved keys: title"):
         ProjectMeta(extra={"title": "x"})

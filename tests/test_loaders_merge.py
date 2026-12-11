@@ -28,6 +28,7 @@ def make(
     time: str | None = "Time",
     fs: float | None = None,
     origin: datetime | None = None,
+    clock: bool = False,
     units: dict[str, str] | None = None,
 ) -> Project:
     data = {k: np.asarray(v, dtype=np.float64) for k, v in columns.items()}
@@ -40,6 +41,7 @@ def make(
         sample_rate_hz=fs,
         time_column=time,
         time_origin=origin,
+        clock_time=clock,
         units=units,
     )
 
@@ -183,6 +185,18 @@ def test_concat_refuses_mixing_dated_and_undated_time() -> None:
         concat_sequential([a, aware])
 
 
+def test_concat_keeps_clock_time_and_refuses_mixing_it_with_seconds() -> None:
+    a = make("a", {"Time": [43200.0, 43201.0], "x": [1, 2]}, clock=True)
+    b = make("b", {"Time": [43202.0, 43203.0], "x": [3, 4]}, clock=True)
+    assert concat_sequential([a, b]).project.meta.clock_time is True
+    seconds = make("секунды", {"Time": [2.0, 3.0], "x": [1, 2]})
+    with pytest.raises(MergeError, match="a is clock time and the time of секунды is seconds"):
+        concat_sequential([a, seconds])
+    # Without a time column there is no time to mix.
+    plain = [make(n, {"x": [1, 2]}, time=None, fs=1.0) for n in "cd"]
+    assert concat_sequential(plain).project.meta.clock_time is False
+
+
 def test_concat_single_and_empty_inputs() -> None:
     a = make("a", {"Time": [0.0, 1.0], "x": [1, 2]})
     empty = make("e", {"Time": [], "x": []}, fs=1.0)
@@ -309,6 +323,24 @@ def test_join_on_time_puts_dated_time_on_one_scale() -> None:
     project = join_parallel([a, b], on="time").project
     assert project.raw.to_dict("list") == {"Time": [86399.0, 86400.0], "x": [1, 2], "y": [3, 4]}
     assert project.meta.time_origin == datetime(2026, 5, 1)
+
+
+def test_join_on_time_refuses_mixing_clock_time_and_seconds() -> None:
+    a = make("a", {"Time": [0.0, 1.0], "x": [1, 2]}, clock=True)
+    b = make("b", {"Time": [0.0, 1.0], "y": [3, 4]})
+    with pytest.raises(MergeError, match="clock time"):
+        join_parallel([a, b], on="time")
+    both = join_parallel([a, make("c", {"Time": [0.0, 1.0], "y": [3, 4]}, clock=True)], on="time")
+    assert both.project.meta.clock_time is True
+
+
+def test_join_on_index_takes_clock_time_from_the_kept_time_column() -> None:
+    no_time = make("n", {"z": [5, 6]}, time=None, fs=1.0)
+    clock = make("a", {"Time": [0.0, 1.0], "x": [1, 2]}, clock=True)
+    seconds = make("b", {"Time": [0.0, 1.0], "y": [3, 4]})
+    assert join_parallel([no_time, clock, seconds], on="index").project.meta.clock_time is True
+    assert join_parallel([seconds, clock], on="index").project.meta.clock_time is False
+    assert join_parallel([no_time, no_time], on="index").project.meta.clock_time is False
 
 
 def test_join_many_inputs_with_repeated_labels_and_names() -> None:

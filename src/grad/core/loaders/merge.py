@@ -5,7 +5,8 @@ loaded projects: inputs with formulas, journal operations or calibrations are re
 reshaping their columns would silently break them.
 
 Time columns measured from different dates (`ProjectMeta.time_origin`) are put on the first input's scale
-before they are compared or combined; inputs where only some have a date cannot be combined by time.
+before they are compared or combined; inputs where only some have a date cannot be combined by time, and
+neither can inputs where some hold clock time (`ProjectMeta.clock_time`) and others plain seconds.
 """
 
 from collections import Counter
@@ -124,6 +125,19 @@ def _offset(meta: ProjectMeta, origin: datetime | None, label: str) -> float:
         ) from None
 
 
+def _check_clock_time(projects: Sequence[Project], labels: Sequence[str]) -> None:
+    """Refuse to combine the times of inputs where some hold clock time and others plain seconds."""
+    pairs = zip(labels, projects, strict=True)
+    timed = [(label, p.meta.clock_time) for label, p in pairs if p.meta.time_column is not None]
+    if len({clock for _, clock in timed}) > 1:
+        clock = next(label for label, is_clock in timed if is_clock)
+        seconds = next(label for label, is_clock in timed if not is_clock)
+        raise MergeError(
+            f"The time of {clock} is clock time and the time of {seconds} is seconds, "
+            "so their time cannot be put on one scale."
+        )
+
+
 def _time_of(project: Project, origin: datetime | None, label: str) -> np.ndarray:
     assert project.meta.time_column is not None
     time = project.raw[project.meta.time_column].to_numpy()
@@ -158,6 +172,7 @@ def _project(
     sample_rate_hz: float | None,
     time_column: str | None,
     time_origin: datetime | None,
+    clock_time: bool,
 ) -> Project:
     raw = pd.DataFrame(data) if data else pd.DataFrame(index=pd.RangeIndex(0))
     sources: list[str] = []
@@ -168,6 +183,7 @@ def _project(
         sample_rate_hz=sample_rate_hz,
         time_column=time_column,
         time_origin=time_origin if time_column is not None else None,
+        clock_time=clock_time and time_column is not None,
         source_files=tuple(sources),
     )
     return Project(raw, meta, parameters)
@@ -211,6 +227,8 @@ def concat_sequential(projects: Sequence[Project]) -> MergeResult:
                 f"{label} {_time_role(project.meta.time_column)} but {labels[0]} {_time_role(time_column)}; "
                 "projects appended one after another need the same time column."
             )
+    if time_column is not None:
+        _check_clock_time(inputs, labels)
     rate = _common_rate(inputs, labels)
     found = _units_warnings(inputs, labels, columns)
 
@@ -255,6 +273,7 @@ def concat_sequential(projects: Sequence[Project]) -> MergeResult:
         sample_rate_hz=rate,
         time_column=time_column,
         time_origin=first.meta.time_origin,
+        clock_time=first.meta.clock_time,
     )
     return MergeResult(project, tuple(discontinuities), tuple(found))
 
@@ -351,6 +370,7 @@ def join_parallel(
     found: list[LoadWarning] = []
 
     if on == "time":
+        _check_clock_time(inputs, labels)
         rows, merged_time = _align_on_time(inputs, labels, origin, allow_length_mismatch, found)
     else:
         if len(set(lengths.values())) > 1 and not allow_length_mismatch:
@@ -392,8 +412,17 @@ def join_parallel(
     if on == "index":
         found += _time_columns_differ(inputs, labels, origin, rows)
     rate = _rate_from_time(data[time_name], rate) if time_name is not None else rate
+    # The result's time column is the first input's that has one, as for the time origin.
+    clock_time = next((p.meta.clock_time for p in inputs if p.meta.time_column is not None), False)
     project = _project(
-        data, parameters, inputs[0], inputs, sample_rate_hz=rate, time_column=time_name, time_origin=origin
+        data,
+        parameters,
+        inputs[0],
+        inputs,
+        sample_rate_hz=rate,
+        time_column=time_name,
+        time_origin=origin,
+        clock_time=clock_time,
     )
     return MergeResult(project, (), tuple(found))
 

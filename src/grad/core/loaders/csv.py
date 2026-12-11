@@ -649,6 +649,7 @@ def load_csv(path: PathArg, options: CsvOptions | None = None) -> Project:
         sample_rate_hz=sample_rate,
         time_column=table.time_column,
         time_origin=table.time_origin,
+        clock_time=table.time_column is not None and options.time_format is not TimeFormat.SECONDS,
         units={name: table.units[name] for name in names},
     )
 
