@@ -4,7 +4,8 @@ A project file is a ZIP archive without compression (ZIP_STORED) holding two ent
 
 - `raw.parquet`: the raw data, one float64 column per raw parameter, bit-exact.
 - `project.json`: `schema_version` and everything else (meta, parameters, formulas, journal, calibrations).
-  Fields this version does not know are kept and written back unchanged.
+  Fields this version does not know are kept and written back unchanged. Journal entries are operations in
+  their JSON form, `{"op": kind, ...}`; an unknown kind makes the file unreadable rather than being skipped.
 
 Saving is atomic: the archive is written to a temporary file next to the target and moved over it with
 `os.replace`, so a failed save never damages the existing file.
@@ -24,7 +25,14 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from grad.core.errors import GradFileError, ProjectFileError, ProjectValidationError, UnsupportedVersionError
+from grad.core.errors import (
+    GradFileError,
+    JournalError,
+    ProjectFileError,
+    ProjectValidationError,
+    UnsupportedVersionError,
+)
+from grad.core.operations import Operation, operation_from_dict
 from grad.core.project import (
     META_KEYS,
     PARAMETER_KEYS,
@@ -78,7 +86,7 @@ def _document(project: Project, meta: ProjectMeta) -> dict[str, Any]:
         "meta": _meta_to_json(meta),
         "parameters": [_parameter_to_json(p) for p in project.parameters.values()],
         "formulas": dict(project.formulas),
-        "journal": list(project.journal),
+        "journal": [op.to_dict() for op in project.journal],
         "calibrations": list(project.calibrations),
     }
     document.update(project.extra)
@@ -171,7 +179,7 @@ def load(path: str | os.PathLike[str]) -> Project:
             meta=_meta_from_json(_get(document, "meta", dict, source), source),
             parameters=_parameters_from_json(_get(document, "parameters", list, source), source),
             formulas=_get(document, "formulas", dict, source),
-            journal=_get(document, "journal", list, source),
+            journal=_journal_from_json(_get(document, "journal", list, source), source),
             calibrations=_get(document, "calibrations", list, source),
             extra={k: v for k, v in document.items() if k not in RESERVED_KEYS},
             dirty=False,
@@ -264,6 +272,16 @@ def _parameters_from_json(entries: list[Any], source: Path) -> dict[str, Paramet
             _fail(source, f"parameter {param.name!r} is listed twice")
         parameters[param.name] = param
     return parameters
+
+
+def _journal_from_json(entries: list[Any], source: Path) -> list[Operation]:
+    journal: list[Operation] = []
+    for number, entry in enumerate(entries, start=1):
+        try:
+            journal.append(operation_from_dict(entry))
+        except JournalError as exc:
+            _fail(source, f"journal entry {number}: {exc}")
+    return journal
 
 
 def _table_to_frame(table: pa.Table, source: Path) -> pd.DataFrame:

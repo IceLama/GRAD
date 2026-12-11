@@ -31,6 +31,8 @@ A project consists of:
 - **Parameters**: the list of parameter names with per-parameter info (origin raw/derived, unit, display name).
 - **Journal**: an ordered list of operations (e.g. rename, delete parameter, time shift, cut range,
   fill gaps). Each operation is a small serialisable record with its arguments, not a data snapshot.
+  Values an operation computes from the data when it is appended (e.g. the offset removed by a zero-offset
+  correction) are stored in the record too, so a replay reproduces exactly what the user saw.
 - **Formulas**: a mapping `parameter name -> expression` that defines **derived** parameters only.
   Formulas never overwrite raw parameters. Expressions are parsed into an AST and evaluated by our own
   interpreter with a whitelist of functions; user text is never passed to `eval`/`exec`.
@@ -39,11 +41,23 @@ A project consists of:
 ## Pipeline
 
 ```
-raw data ──> apply journal (in order) ──> evaluate formulas (dependency order) ──> working data
+raw data + time ──> apply journal (in order) ──> evaluate formulas (dependency order) ──> working data
 ```
 
 - Working data is always *computed*: `working = pipeline(raw, journal, formulas)`. It is a cache, never saved.
-- **Undo** drops the last journal operation and recomputes the working data.
+  It holds the data, the time axis and the processing log (one line per journal operation).
+- The time axis is the time column, or `i / sample_rate` when there is none. Operations transform data and
+  time together: cutting a range removes rows from both, splicing the cut shifts the time of later rows.
+  While the journal runs, the time column is not an ordinary parameter: operations cannot target it, and it
+  is written back from the time axis afterwards.
+- Every operation has `apply(data, time) -> (data, time)`, a one-line Russian description for the
+  processing log (it lives with the operation in core, so the log reads the same wherever it is shown) and
+  `to_dict`/`from_dict` for `project.json`.
+- **Undo** drops the last journal operation; **redo** appends it again. Appending a new operation clears the
+  redo list, which is kept in memory only. An operation that fails on the current data is refused with an
+  error and never enters the journal.
+- Journal results are cached per journal prefix, so undo, redo and appending one operation recompute at most
+  one operation instead of replaying the whole journal.
 - Formulas are evaluated in topological order of their references; cycles and unknown names are
   reported as errors naming the parameter, not as silent failures.
 - Values are never rounded in storage or computation. Rounding happens only at display time, by
@@ -55,6 +69,8 @@ A ZIP archive (stored, no compression; parquet is already compressed) containing
 
 - `raw.parquet`: the raw data exactly as loaded, column names preserved (Cyrillic, dots and spaces allowed).
 - `project.json`: `schema_version`, `meta`, `parameters`, `formulas`, `journal`, `calibrations`.
+  Each journal entry is `{"op": "<kind>", ...arguments}`; an entry of unknown kind makes the file unreadable
+  instead of being dropped, because skipping an operation would silently change the data.
 
 Opening a project reads both entries and runs the pipeline. `schema_version` allows forward migrations.
 CSV is used only for import and export, never as the project format.
