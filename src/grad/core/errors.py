@@ -9,6 +9,7 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
+from typing import Self
 
 
 class GradError(Exception):
@@ -140,3 +141,101 @@ class OperationError(GradError):
 
 class JournalError(GradError):
     """The journal cannot do what was asked: nothing to undo or redo, or an entry in an unknown format."""
+
+
+class FormulaError(GradError):
+    """A formula cannot be parsed, uses something the formula language does not allow, or cannot be evaluated.
+
+    `reason` is the problem alone, without the parameter or position. `parameter` names the derived parameter
+    the formula defines, when known. `position` and `end` delimit the offending text as 0-based character
+    offsets into the formula, ready for selecting it in an editor, and `token` is that text; the message shows
+    the position 1-based, as editors count columns.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        parameter: str | None = None,
+        position: int | None = None,
+        end: int | None = None,
+        token: str | None = None,
+    ) -> None:
+        self.reason = reason
+        self.parameter = parameter
+        self.position = position
+        self.end = end
+        self.token = token
+        super().__init__(self._compose())
+
+    def _compose(self) -> str:
+        text = self.reason
+        if self.position is not None:
+            text = f"{text} (character {self.position + 1})"
+        if self.parameter is not None:
+            return f"Formula for {self.parameter!r}: {text}."
+        return f"{text[:1].upper()}{text[1:]}."
+
+    def with_parameter(self, parameter: str) -> Self:
+        """A copy of this error that names `parameter` as the formula's target."""
+        error = type(self).__new__(type(self))
+        error.__dict__.update(self.__dict__)
+        error.parameter = parameter
+        error.args = (error._compose(),)
+        return error
+
+
+class FormulaCycleError(FormulaError):
+    """Formulas refer to each other in a cycle, or a formula refers to itself.
+
+    `cycle` is the path of parameter names, starting and ending with the same name: `("a", "a")` for a formula
+    that refers to itself, `("a", "b", "a")` when `a` uses `b` and `b` uses `a`.
+    """
+
+    def __init__(
+        self,
+        cycle: Sequence[str],
+        *,
+        parameter: str | None = None,
+        position: int | None = None,
+        end: int | None = None,
+        token: str | None = None,
+    ) -> None:
+        self.cycle = tuple(cycle)
+        if len(self.cycle) == 2:
+            reason = f"{self.cycle[0]!r} refers to itself"
+        else:
+            reason = "formulas refer to each other in a cycle: " + " -> ".join(map(repr, self.cycle))
+        super().__init__(reason, parameter=parameter, position=position, end=end, token=token)
+
+
+class FormulaReferenceError(FormulaError):
+    """A formula uses a parameter that does not exist, or one whose formula has an error, named `name`."""
+
+    def __init__(
+        self,
+        reason: str,
+        name: str,
+        *,
+        parameter: str | None = None,
+        position: int | None = None,
+        end: int | None = None,
+        token: str | None = None,
+    ) -> None:
+        self.name = name
+        super().__init__(reason, parameter=parameter, position=position, end=end, token=token)
+
+
+class LegacyFormulaError(FormulaError):
+    """A GRAD v1 formula that could not be translated; it is kept as text and never evaluated.
+
+    `problem` says why the translation failed, if known.
+    """
+
+    def __init__(self, problem: str | None, *, parameter: str | None = None) -> None:
+        self.problem = problem
+        detail = f" ({problem})" if problem else ""
+        super().__init__(
+            f"it is a GRAD v1 formula that could not be translated{detail}; rewrite it in the new syntax",
+            parameter=parameter,
+        )
