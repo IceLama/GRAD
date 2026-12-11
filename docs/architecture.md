@@ -200,7 +200,9 @@ CSV loader reads back with its default options and gets the same numbers:
 
 Plot widgets live in `grad.ui.plots`. They read `ProjectModel.working()` and change data only by appending
 operations through `ProjectModel`, and they redraw by themselves on `data_changed`, keeping the view; there is
-never a "redraw" button or message.
+never a "redraw" button or message. Plots open as tabs of the main window: a project opens with one empty
+time plot, the «Графики» menu opens more time and XY plots, and a time plot's range opens spectrum tabs.
+Tabs are not saved in the project yet.
 
 - **Time plot** (`time_plot.py`): time on X from the working data's time axis (`Project.time()` after the
   journal, so cut and cropped data line up). Stacked mode puts one row per parameter, with X axes linked and
@@ -220,7 +222,8 @@ never a "redraw" button or message.
   acts on the ticked parameters, one `ZeroOffset` each, all checked before any is appended. Spectrum opens a
   spectrum tab; Send to calibration hands the range to the calibration panel.
 - **XY plot** (`xy_plot.py`): one parameter against another as points, with an optional fitted line from a
-  saved calibration result whose target and single regressor are the plotted parameters.
+  saved calibration result whose target and single regressor are the plotted parameters. Only points in view
+  are drawn, one per point-sized pixel square once there are many, and the plot says when points are left out.
 - **Spectrum** (`spectrum.py`): core `spectrum` of each chosen parameter over the range, linear or log
   amplitude, with the peak frequency and amplitude; errors (no sample rate, a gap) are shown in the tab.
 - Plots export the current view to PNG and SVG.
