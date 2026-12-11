@@ -44,7 +44,7 @@ from grad.core.operations import Crop, CutMode, CutRange, Statistic, ZeroOffset
 from grad.core.project import ParameterSource
 from grad.ui import strings
 from grad.ui.panels.parameter_list import names_from_mime
-from grad.ui.plots.axes import TimeAxisItem, format_time, format_value
+from grad.ui.plots.axes import LabelAxisItem, TimeAxisItem, format_time, format_value
 from grad.ui.plots.common import (
     MenuViewBox,
     ask_image_path,
@@ -529,7 +529,9 @@ class TimePlot(QWidget):
         view = TimeViewBox(self._full_x_range, trace)
         view.range_dragged.connect(self._on_range_dragged)
         view.context_menu_requested.connect(self._show_context_menu)
-        plot = pg.PlotItem(viewBox=view, axisItems={"bottom": TimeAxisItem(clock=self._clock)})
+        plot = pg.PlotItem(
+            viewBox=view, axisItems={"bottom": TimeAxisItem(clock=self._clock), "left": LabelAxisItem("left")}
+        )
         plot.setDownsampling(auto=True, mode="peak")
         plot.setClipToView(True)
         plot.showGrid(x=True, y=True, alpha=GRID_ALPHA)

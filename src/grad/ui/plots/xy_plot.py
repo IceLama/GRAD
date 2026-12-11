@@ -31,7 +31,7 @@ from grad.core.analysis import check_time_range, range_mask
 from grad.core.calibration import CalibrationResult, format_equation
 from grad.core.errors import GradError
 from grad.ui import strings
-from grad.ui.plots.axes import format_time, format_value
+from grad.ui.plots.axes import LabelAxisItem, format_time, format_value
 from grad.ui.plots.common import MenuViewBox, ask_image_path, configure_pyqtgraph, export_image, trace_color
 from grad.ui.plots.decimation import thin_to_pixels
 from grad.ui.project_model import ProjectModel
@@ -158,7 +158,9 @@ class XYPlot(QWidget):
         self.view.sigRangeChangedManually.connect(self._on_manual_range)
         self.view.sigRangeChanged.connect(self._update_points)
         self.view.sigResized.connect(self._update_points)
-        self.plot = pg.PlotItem(viewBox=self.view)
+        self.plot = pg.PlotItem(
+            viewBox=self.view, axisItems={"left": LabelAxisItem("left"), "bottom": LabelAxisItem("bottom")}
+        )
         self.plot.hideButtons()
         self.plot.showGrid(x=True, y=True, alpha=GRID_ALPHA)
         for name in ("left", "bottom"):

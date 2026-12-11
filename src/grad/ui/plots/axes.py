@@ -1,12 +1,15 @@
-"""Time axis and display formatting shared by the plots.
+"""Axes and display formatting shared by the plots.
 
 Values are rounded only here, for display, by significant digits; nothing stored is touched.
 """
 
+import html
 import math
 from typing import Any
 
 import pyqtgraph as pg
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontMetricsF
 
 from grad.ui import strings
 
@@ -80,6 +83,57 @@ def clock_decimals(spacing: float) -> int:
         if rounded >= 1 and abs(scaled - rounded) <= 1e-6 * scaled:
             return decimals
     return 6
+
+
+class LabelAxisItem(pg.AxisItem):
+    """An axis whose label is shortened with "…" to fit along the axis; the full label is the tooltip.
+
+    Ten stacked rows leave each Y axis shorter than a long parameter name, and pyqtgraph would let the labels
+    of neighbouring rows run into each other. The label is plain text, so names with `<` or `&` show as typed.
+    """
+
+    #: Pixels kept free at the ends of the axis.
+    LABEL_MARGIN_PX = 8
+
+    def __init__(self, orientation: str, **kwargs: Any) -> None:
+        self._shown_label = ""
+        super().__init__(orientation, **kwargs)
+
+    def full_label(self) -> str:
+        units = f" ({self.labelUnitPrefix}{self.labelUnits})" if self.labelUnits else ""
+        return f"{self.labelText}{units}"
+
+    def shown_label(self) -> str:
+        """The label as it fits now."""
+        text = self.full_label()
+        vertical = self.orientation in ("left", "right")
+        length = self.size().height() if vertical else self.size().width()
+        if self.label is None or length <= 0:
+            return text
+        metrics = QFontMetricsF(self.label.font())
+        return metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(length - self.LABEL_MARGIN_PX, 0.0))
+
+    def labelString(self) -> str:
+        style = ";".join(f"{key}: {value}" for key, value in self.labelStyle.items())
+        self._shown_label = self.shown_label()
+        return f"<span style='{style}'>{html.escape(self._shown_label)}</span>"
+
+    def setLabel(
+        self,
+        text: str | None = None,
+        units: str | None = None,
+        unitPrefix: str | None = None,
+        siPrefixEnableRanges: tuple[tuple[float, float], ...] | None = None,
+        unitPower: int | float = 1,
+        **kwargs: Any,
+    ) -> None:
+        super().setLabel(text, units, unitPrefix, siPrefixEnableRanges, unitPower, **kwargs)
+        self.setToolTip(self.full_label())
+
+    def resizeEvent(self, ev: Any = None) -> None:
+        if self.label is not None and self.shown_label() != self._shown_label:
+            self.label.setHtml(self.labelString())
+        super().resizeEvent(ev)
 
 
 class TimeAxisItem(pg.AxisItem):

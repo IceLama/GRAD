@@ -1,11 +1,13 @@
 import math
 
+import pyqtgraph as pg
 import pytest
 from pytestqt.qtbot import QtBot
 
 from grad.ui import strings
 from grad.ui.plots.axes import (
     CLOCK_STEPS,
+    LabelAxisItem,
     TimeAxisItem,
     clock_decimals,
     format_clock,
@@ -79,3 +81,32 @@ def test_time_axis_in_seconds_and_clock_time(qtbot: QtBot) -> None:
 
     axis.set_clock(False)
     assert axis.tickStrings([43200.0], 1.0, 900.0) == ["43200"]
+
+
+def label_text(axis: LabelAxisItem) -> str:
+    assert axis.label is not None
+    return axis.label.toPlainText()
+
+
+def test_long_axis_label_is_shortened_to_fit(qtbot: QtBot) -> None:
+    widget = pg.GraphicsLayoutWidget()
+    qtbot.addWidget(widget)
+    axis = LabelAxisItem("left")
+    plot = widget.ci.addPlot(axisItems={"left": axis})
+    name = "Очень длинное имя параметра <мост> & датчик.T, мВ"
+    plot.setLabel("left", name)
+    widget.resize(400, 600)
+    widget.show()
+    qtbot.waitExposed(widget)
+    assert axis.labelText == name
+    assert axis.toolTip() == name
+    assert label_text(axis) == name  # fits: shown as typed, not as HTML
+
+    widget.resize(400, 120)
+    qtbot.waitUntil(lambda: label_text(axis) != name)
+    shown = label_text(axis)
+    assert shown.endswith("…") and name.startswith(shown[:-1])
+    assert axis.toolTip() == name
+
+    widget.resize(400, 600)
+    qtbot.waitUntil(lambda: label_text(axis) == name)
