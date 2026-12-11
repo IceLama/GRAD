@@ -1,8 +1,9 @@
 """Project model: immutable raw data plus metadata, parameters, formulas, journal and calibrations.
 
-Raw data is stored once and never mutated; `Project.raw` hands out copy-on-write views. Metadata objects and
-journal operations are frozen, so every change goes through a `Project` method that marks the project dirty
-and notifies observers. The working data is computed from the project by `grad.core.pipeline`.
+Raw data is stored once and never mutated; `Project.raw` hands out copy-on-write views. Metadata objects,
+journal operations and the formula set are immutable, so every change goes through a `Project` method that
+marks the project dirty and notifies observers. The working data is computed from the project by
+`grad.core.pipeline`.
 """
 
 import copy
@@ -19,7 +20,8 @@ import numpy as np
 import pandas as pd
 
 from grad.core import pipeline
-from grad.core.errors import JournalError, ProjectValidationError, TimeBaseError
+from grad.core.errors import FormulaError, JournalError, ProjectValidationError, TimeBaseError
+from grad.core.formulas import Formula, FormulaSet
 from grad.core.operations import Operation
 
 
@@ -148,6 +150,8 @@ class ProjectChange(StrEnum):
     PARAMETERS = "parameters"
     JOURNAL = "journal"
     """An operation was appended, undone or redone."""
+    FORMULAS = "formulas"
+    """A formula was added, changed, removed or renamed; derived parameters changed with it."""
     SAVED = "saved"
     """The project was saved: `modified` was updated and the dirty flag cleared."""
 
@@ -188,11 +192,13 @@ class Project:
     """A GRAD project.
 
     Holds the raw data (never mutated), metadata, per-parameter info, formulas, the operation journal and
-    calibrations. `grad.core.pipeline.compute` turns it into working data. Formulas and calibrations are only
-    stored and round-tripped in this version.
+    calibrations. `grad.core.pipeline.compute` turns it into working data. Calibrations are only stored and
+    round-tripped in this version.
 
     The journal changes only through `apply`, `undo` and `redo`. Undone operations wait in the redo list,
-    which lives in memory only and is cleared when a new operation is applied.
+    which lives in memory only and is cleared when a new operation is applied. Formulas change through
+    `add_formula`, `update_formula`, `remove_formula` and `rename_formula`, which keep the derived parameters
+    in step; formula edits are not journal operations.
     """
 
     def __init__(
@@ -200,7 +206,7 @@ class Project:
         raw: pd.DataFrame,
         meta: ProjectMeta | None = None,
         parameters: Mapping[str, ParameterMeta] | None = None,
-        formulas: Mapping[str, str] | None = None,
+        formulas: FormulaSet | Mapping[str, str] | None = None,
         journal: Sequence[Operation] = (),
         calibrations: Sequence[Any] = (),
         extra: Mapping[str, Any] | None = None,
@@ -210,16 +216,20 @@ class Project:
         """Create a project.
 
         `raw` must have unique non-empty string column names, float64 columns and a default row index.
-        Raw columns without an entry in `parameters` get a default `ParameterMeta`. A new project starts
-        dirty (unsaved); a loader passes `dirty=False`.
+        Raw columns without an entry in `parameters` get a default `ParameterMeta`. `formulas` is a
+        `FormulaSet` or a mapping of derived parameter name -> formula text; formulas with errors are kept
+        and reported when the working data is computed. A new project starts dirty (unsaved); a loader passes
+        `dirty=False`.
         """
         _validate_raw(raw)
         # pandas copy-on-write: this shallow copy shares memory, but writes through either side never
         # reach the other, so neither the caller nor views handed out by `raw` can alter stored data.
         self._raw: pd.DataFrame = raw.copy(deep=False)
-        self._formulas: dict[str, str] = self._checked_formulas(formulas or {})
+        self._formulas: FormulaSet = self._checked_formulas(formulas or {})
         self._meta: ProjectMeta = self._checked_meta(meta if meta is not None else ProjectMeta())
-        self._parameters: dict[str, ParameterMeta] = self._checked_parameters(parameters or {})
+        self._parameters: dict[str, ParameterMeta] = self._checked_parameters(
+            parameters or {}, self._formulas
+        )
         self._journal: list[Operation] = self._checked_journal(journal)
         self._redo: list[Operation] = []
         """Undone operations, the most recently undone last."""
@@ -230,18 +240,25 @@ class Project:
 
     # --- validation helpers -------------------------------------------------------------------------
 
-    def _checked_formulas(self, formulas: Mapping[str, str]) -> dict[str, str]:
-        result: dict[str, str] = {}
-        for name, text in formulas.items():
-            if not isinstance(name, str) or not name or not isinstance(text, str):
-                raise ProjectValidationError(f"Formula {name!r} must map a parameter name to a string.")
-            if name in self._raw.columns:
+    def _checked_formulas(self, formulas: FormulaSet | Mapping[str, str]) -> FormulaSet:
+        items: list[Formula] = []
+        if isinstance(formulas, FormulaSet):
+            items = list(formulas.values())
+        else:
+            for name, text in formulas.items():
+                if not isinstance(name, str) or not name or not isinstance(text, str):
+                    raise ProjectValidationError(f"Formula {name!r} must map a parameter name to a string.")
+                items.append(Formula(name, text))
+        for formula in items:
+            if formula.name in self._raw.columns:
                 raise ProjectValidationError(
-                    f"Formula for {name!r} would overwrite a raw parameter; "
+                    f"Formula for {formula.name!r} would overwrite a raw parameter; "
                     "formulas define new parameters only."
                 )
-            result[name] = text
-        return result
+        # From a FormulaSet, the new set keeps the parsed formulas instead of parsing them again.
+        return FormulaSet(
+            formulas if isinstance(formulas, FormulaSet) else items, raw_names=self._raw.columns
+        )
 
     @staticmethod
     def _checked_journal(journal: Sequence[Operation]) -> list[Operation]:
@@ -258,13 +275,15 @@ class Project:
             raise ProjectValidationError(f"Time column {meta.time_column!r} is not a raw parameter.")
         return meta
 
-    def _checked_parameters(self, parameters: Mapping[str, ParameterMeta]) -> dict[str, ParameterMeta]:
+    def _checked_parameters(
+        self, parameters: Mapping[str, ParameterMeta], formulas: FormulaSet
+    ) -> dict[str, ParameterMeta]:
         for key, param in parameters.items():
             if not isinstance(param, ParameterMeta):
                 raise ProjectValidationError(f"Parameter {key!r}: expected ParameterMeta, got {param!r}.")
             if key != param.name:
                 raise ProjectValidationError(f"Parameter stored under {key!r} is named {param.name!r}.")
-        unknown = [n for n in parameters if n not in self._raw.columns and n not in self._formulas]
+        unknown = [n for n in parameters if n not in self._raw.columns and n not in formulas]
         if unknown:
             raise ProjectValidationError(
                 f"Parameters {', '.join(map(repr, unknown))} are neither raw columns nor defined by formulas."
@@ -277,7 +296,7 @@ class Project:
                     f"Parameter {name!r} is a raw column but is marked {param.source}."
                 )
             result[name] = param
-        for name in self._formulas:
+        for name in formulas:
             param = parameters.get(name, ParameterMeta(name, source=ParameterSource.DERIVED))
             if param.source is not ParameterSource.DERIVED:
                 raise ProjectValidationError(f"Parameter {name!r} is defined by a formula but is marked raw.")
@@ -309,9 +328,9 @@ class Project:
         return MappingProxyType(self._parameters)
 
     @property
-    def formulas(self) -> Mapping[str, str]:
-        """Derived parameter name -> formula text. Read-only."""
-        return MappingProxyType(self._formulas)
+    def formulas(self) -> FormulaSet:
+        """Derived parameter name -> `Formula`, in the order they were added. Immutable."""
+        return self._formulas
 
     @property
     def journal(self) -> tuple[Operation, ...]:
@@ -389,7 +408,7 @@ class Project:
             raise ProjectValidationError(f"There is no parameter named {param.name!r}.")
         parameters = dict(self._parameters)
         parameters[param.name] = param
-        self._parameters = self._checked_parameters(parameters)
+        self._parameters = self._checked_parameters(parameters, self._formulas)
         self._changed(ProjectChange.PARAMETERS)
 
     def update_parameter(self, name: str, /, **changes: Any) -> None:
@@ -398,9 +417,53 @@ class Project:
             raise ProjectValidationError(f"There is no parameter named {name!r}.")
         if changes.get("name", name) != name:
             raise ProjectValidationError(
-                "Renaming a parameter is a journal operation, not a metadata change."
+                "Renaming a parameter is not a metadata change: derived parameters are renamed with "
+                "rename_formula, raw ones by a journal operation."
             )
         self.set_parameter(replace(self._parameters[name], **changes))
+
+    def add_formula(self, name: str, text: str) -> None:
+        """Define the new derived parameter `name` by the formula `text`; it is added after the others.
+
+        Raises `FormulaError` if `name` is already a parameter, if `text` does not parse, or if the formula
+        refers to itself or closes a cycle; the project is then left as it was. Parameters the formula uses
+        need not exist yet: unknown names are reported when the working data is computed.
+        """
+        formulas = self._formulas.add(name, text)
+        parameters = dict(self._parameters)
+        parameters[name] = ParameterMeta(name, source=ParameterSource.DERIVED)
+        self._set_formulas(formulas, parameters)
+
+    def update_formula(self, name: str, text: str) -> None:
+        """Give the derived parameter `name` the formula `text`. Raises `FormulaError` as `add_formula`."""
+        self._set_formulas(self._formulas.update(name, text), self._parameters)
+
+    def remove_formula(self, name: str) -> None:
+        """Remove the derived parameter `name` and its formula. Formulas that use it report it as unknown."""
+        formulas = self._formulas.remove(name)
+        self._set_formulas(formulas, {key: p for key, p in self._parameters.items() if key != name})
+
+    def rename_formula(self, old: str, new: str) -> None:
+        """Rename the derived parameter `old` to `new` and rewrite every formula that uses it.
+
+        Its info (unit, description) moves with it. Raises `FormulaError` if `old` is not defined by a formula
+        or `new` is already a parameter. Raw parameters are not renamed here.
+        """
+        if old not in self._formulas:
+            raise FormulaError(
+                f"{old!r} is not defined by a formula; only derived parameters are renamed here"
+            )
+        formulas = self._formulas.rename(old, new)
+        parameters = {
+            (new if key == old else key): (replace(param, name=new) if key == old else param)
+            for key, param in self._parameters.items()
+        }
+        self._set_formulas(formulas, parameters)
+
+    def _set_formulas(self, formulas: FormulaSet, parameters: Mapping[str, ParameterMeta]) -> None:
+        self._parameters = self._checked_parameters(parameters, formulas)
+        self._formulas = formulas
+        self._changed(ProjectChange.FORMULAS)
 
     def apply(self, op: Operation) -> Operation:
         """Append `op` to the journal and return it as stored.

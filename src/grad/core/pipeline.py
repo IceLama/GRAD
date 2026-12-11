@@ -1,7 +1,7 @@
 """The pipeline: raw data and time -> journal -> formulas -> working data.
 
-`compute(project)` applies the journal, in order, to the raw data and its time axis, then evaluates formulas
-(a hook for phase 4, see `_evaluate_formulas`). Raw data is never changed: operations return new data.
+`compute(project)` applies the journal, in order, to the raw data and its time axis, then evaluates the
+formulas over the result, in dependency order. Raw data is never changed: operations return new data.
 
 While the journal runs, the time column is not a parameter: it is taken out of the data, operations get time
 as a separate axis and cannot target the time column, and it is put back from the time axis at the end.
@@ -14,12 +14,14 @@ journal and of the redo list are kept, at most `MAX_CACHED_STATES` of them, near
 import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from grad.core.errors import OperationError
+from grad.core.errors import FormulaError, OperationError
+from grad.core.formulas import FormulaSet
 from grad.core.operations import Operation
 
 if TYPE_CHECKING:
@@ -41,6 +43,9 @@ class WorkingData:
     """Time of every row in seconds; float64, read-only."""
     log: tuple[str, ...]
     """Processing log: one line in Russian per journal operation, in journal order."""
+    formula_errors: Mapping[str, FormulaError]
+    """Derived parameter -> why its formula could not be evaluated, in formula order. Such parameters, and
+    those whose formulas use them, are not in `df`; all other derived parameters are."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,11 +75,12 @@ def compute(project: "Project") -> WorkingData:
 
     Raises `TimeBaseError` if the project has neither a time column nor a sample rate, and `OperationError`
     if a journal operation cannot be applied; the message names the operation's place in the journal.
+    Formulas that cannot be evaluated do not raise: they are listed in `WorkingData.formula_errors`.
     """
     state, _ = _run(project, project.journal, annotate_last=True)
     df = _with_time_column(project, state)
-    df = _evaluate_formulas(df, state.time, project.formulas)
-    return WorkingData(df=df, time=state.time, log=state.log)
+    df, formula_errors = _evaluate_formulas(df, state.time, project.formulas)
+    return WorkingData(df=df, time=state.time, log=state.log, formula_errors=formula_errors)
 
 
 def try_append(project: "Project", op: Operation) -> Operation:
@@ -87,13 +93,21 @@ def try_append(project: "Project", op: Operation) -> Operation:
     return journal[-1]
 
 
-def _evaluate_formulas(df: pd.DataFrame, time: np.ndarray, formulas: Mapping[str, str]) -> pd.DataFrame:
-    """Add the derived parameters defined by `formulas` to the working data.
+def _evaluate_formulas(
+    df: pd.DataFrame, time: np.ndarray, formulas: FormulaSet
+) -> tuple[pd.DataFrame, Mapping[str, FormulaError]]:
+    """Add the derived parameters defined by `formulas` after the parameters of `df`, in formula order.
 
-    Hook for phase 4 (the formula interpreter). Formulas are stored and saved but not evaluated yet, so the
-    working data holds raw parameters only.
+    Formulas see the data after the journal, the time column included, and `between` sees `time`. Returns
+    the data and the errors of the formulas that could not be evaluated.
     """
-    return df
+    if not formulas:
+        return df, MappingProxyType({})
+    results = formulas.evaluate(df, time)
+    if not results.values:
+        return df, results.errors
+    derived = pd.DataFrame(dict(results.values), index=df.index)
+    return pd.concat([df, derived], axis=1), results.errors
 
 
 # --- journal --------------------------------------------------------------------------------------------

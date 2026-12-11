@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from grad.core import pipeline
-from grad.core.errors import OperationError, TimeBaseError
+from grad.core.errors import FormulaReferenceError, OperationError, TimeBaseError
 from grad.core.operations import (
     Crop,
     CutMode,
@@ -281,3 +281,99 @@ def test_changing_the_time_base_recomputes(calls: list[int]) -> None:
     project.update_meta(sample_rate_hz=2.0)
     assert compute(project).time.tolist() == [0.0, 0.5, 1.0]
     assert calls == [1, 1]
+
+
+# --- formulas ---------------------------------------------------------------------------------------------
+
+
+def bit_list(values: object) -> list[int]:
+    return np.asarray(values, dtype=np.float64).view(np.uint64).tolist()
+
+
+def test_formulas_run_after_the_journal(flight_data_factory: "FlightDataFactory") -> None:
+    flight = make_flight(flight_data_factory)
+    project = make_project(flight)
+    project.add_formula("load x2", "`Нагрузка, кН` * 2")
+    project.add_formula("window", "between(2, 3)")
+    project.add_formula("diff", "`Мост 1.T` - `bridge 2 (raw).v` + `load x2` * 0")
+    project.apply(ShiftSamples(["Нагрузка, кН"], 3))
+    project.apply(CutRange(1.0, 1.5, CutMode.SPLICE))
+
+    working = compute(project)
+    df = working.df
+    assert working.formula_errors == {}
+    assert list(df.columns) == [*flight.data.columns, "load x2", "window", "diff"]
+    assert bit_list(df["load x2"]) == bit_list(df["Нагрузка, кН"].to_numpy() * 2.0)
+    assert df["window"].tolist() == ((working.time >= 2) & (working.time < 3)).astype(float).tolist()
+    expected_diff = (
+        df["Мост 1.T"].to_numpy() - df["bridge 2 (raw).v"].to_numpy() + df["load x2"].to_numpy() * 0.0
+    )
+    assert bit_list(df["diff"]) == bit_list(expected_diff)
+    # The raw parameters are exactly what the journal alone gives.
+    without_formulas = compute(Project(flight.data, project.meta, journal=project.journal)).df
+    pd.testing.assert_frame_equal(
+        df.drop(columns=["load x2", "window", "diff"]), without_formulas, check_exact=True
+    )
+
+
+def test_formulas_use_the_time_column_and_follow_undo(flight_data_factory: "FlightDataFactory") -> None:
+    flight = make_flight(flight_data_factory)
+    project = make_project(flight)
+    project.add_formula("t2", "Time * 2")
+    before = compute(project)
+    project.apply(Crop(1.0, 2.0))
+    cropped = compute(project)
+    assert cropped.df["t2"].tolist() == (cropped.time * 2.0).tolist()
+    project.undo()
+    assert_same(compute(project), before)
+    assert compute(project).df["t2"].tolist() == (before.time * 2.0).tolist()
+
+
+def test_formula_errors_are_reported_and_the_rest_is_computed(
+    flight_data_factory: "FlightDataFactory",
+) -> None:
+    project = make_project(make_flight(flight_data_factory))
+    project.add_formula("worse", "bad * 2")
+    project.add_formula("bad", "missing + 1")
+    project.add_formula("ok", "Time * 2")
+    working = compute(project)
+    assert "ok" in working.df.columns
+    assert "bad" not in working.df.columns and "worse" not in working.df.columns
+    assert list(working.formula_errors) == ["worse", "bad"]
+    assert isinstance(working.formula_errors["bad"], FormulaReferenceError)
+    assert working.formula_errors["bad"].name == "missing"
+    assert working.formula_errors["worse"].name == "bad"  # type: ignore[attr-defined]
+    with pytest.raises(TypeError):
+        working.formula_errors["x"] = working.formula_errors["bad"]  # type: ignore[index]
+
+
+def test_no_formulas_no_errors(flight_data_factory: "FlightDataFactory") -> None:
+    working = compute(make_project(make_flight(flight_data_factory)))
+    assert working.formula_errors == {}
+
+
+def test_formulas_see_the_sample_rate_time_axis() -> None:
+    data = pd.DataFrame({"Мост 1.T": np.arange(8.0)})
+    project = Project(data, ProjectMeta(sample_rate_hz=4.0), formulas={"w": "between(0.5, 1) * `Мост 1.T`"})
+    project.apply(CutRange(0.25, 0.5, CutMode.SPLICE))
+    working = compute(project)
+    assert working.time.tolist() == [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5]  # the cut was spliced out
+    # between() sees the working time: on raw time it would select the values 2 and 3.
+    assert working.df["w"].tolist() == [0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0]
+
+
+def test_more_formulas_than_rows_in_the_pipeline() -> None:
+    data = pd.DataFrame({"Time": [0.0, 0.5], "x": [1.0, 2.0]})
+    formulas = {f"f {i}.x": (f"`f {i - 1}.x` + 1" if i else "x") for i in reversed(range(12))}
+    working = compute(Project(data, ProjectMeta(time_column="Time"), formulas=formulas))
+    assert working.formula_errors == {}
+    assert list(working.df.columns) == ["Time", "x", *formulas]
+    assert working.df["f 11.x"].tolist() == [12.0, 13.0]
+
+
+def test_loaded_project_with_a_cycle_still_computes() -> None:
+    data = pd.DataFrame({"Time": [0.0, 1.0]})
+    project = Project(data, ProjectMeta(time_column="Time"), formulas={"a": "b", "b": "a", "c": "Time + 1"})
+    working = compute(project)
+    assert working.df["c"].tolist() == [1.0, 2.0]
+    assert working.formula_errors["a"].cycle == ("a", "b", "a")  # type: ignore[attr-defined]

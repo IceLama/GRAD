@@ -16,6 +16,7 @@ import pytest
 from grad.core import fileformat
 from grad.core.errors import GradError, GradFileError, ProjectFileError, UnsupportedVersionError
 from grad.core.fileformat import JSON_ENTRY, RAW_ENTRY, SCHEMA_VERSION, load, save
+from grad.core.formulas import Formula, FormulaSet
 from grad.core.operations import (
     Crop,
     CutMode,
@@ -553,3 +554,42 @@ def test_columns_missing_from_json_get_default_parameters(tmp_path: Path) -> Non
     save(make_project(), path)
     edit_json(path, lambda d: d.update(parameters=[]))
     assert load(path).parameters["Мост 1.T"] == ParameterMeta("Мост 1.T")
+
+
+# --- formulas ---------------------------------------------------------------------------------------------
+
+
+def test_legacy_and_broken_formulas_round_trip(tmp_path: Path) -> None:
+    legacy_text = "data.loc[:, 'L'] = np.where(data['Time'] > 0, 1, data['L'])"
+    formulas = FormulaSet(
+        [Formula("L", legacy_text, legacy=True), Formula("h", "`Мост 1.T` * 2"), Formula("bad", "foo(")]
+    )
+    project = make_project(formulas=formulas)
+    path = tmp_path / "p.gradproj"
+    save(project, path)
+
+    document = json.loads(read_entries(path)[JSON_ENTRY])
+    assert document["formulas"] == {"L": {"legacy": legacy_text}, "h": "`Мост 1.T` * 2", "bad": "foo("}
+    loaded = load(path)
+    assert loaded.formulas == project.formulas
+    assert loaded.formulas["L"].legacy
+    working = compute(loaded)
+    assert working.df["h"].tolist()[0] == 2.0
+    assert list(working.formula_errors) == ["L", "bad"]
+
+
+@pytest.mark.parametrize("value", [1, None, ["x"], {"legacy": 1}, {"legacy": "x", "note": "y"}, {}])
+def test_malformed_formula_entries_are_refused(tmp_path: Path, value: object) -> None:
+    path = tmp_path / "p.gradproj"
+    save(make_project(), path)
+    edit_json(path, lambda d: d.update(formulas={"h": value}))
+    with pytest.raises(ProjectFileError, match="formula 'h' must be a string or"):
+        load(path)
+
+
+def test_formula_without_a_name_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "p.gradproj"
+    save(make_project(), path)
+    edit_json(path, lambda d: d.update(formulas={"": "1"}))
+    with pytest.raises(ProjectFileError, match="formula '': a formula needs a parameter name"):
+        load(path)
