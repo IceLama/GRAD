@@ -14,6 +14,7 @@
 |---|---|---|
 | Core | `grad.core` | Pure Python + numpy/pandas/scipy/statsmodels. **No Qt imports.** Owns the data model, loaders, formula interpreter, pipeline, project I/O and regression. Raises `GradError` subclasses with messages fit to show the user. |
 | Loaders | `grad.core.loaders` | One module per source format behind a common `Loader` interface: `preview` parses the first rows and reports detected options (encoding, delimiter, decimal separator, time column) and warnings; `load` returns a `Project`. Values that are not numbers are reported, never kept as text silently. `merge` combines loaded projects (one after another, or side by side). |
+| Export | `grad.core.export` | Writes working data to CSV for other tools. See [Export](#export). |
 | UI | `grad.ui` | PySide6 + pyqtgraph. Calls core, renders results, collects user intent. **Never mutates data directly**: it asks core to append an operation. Panels in `ui.panels`, plot widgets in `ui.plots`, user-facing Russian text in `ui/strings.py`. |
 | Resources | `grad.resources` | Icons and other assets, loaded with `importlib.resources`. |
 
@@ -154,6 +155,42 @@ A ZIP archive (stored, no compression; parquet is already compressed) containing
 
 Opening a project reads both entries and runs the pipeline. `schema_version` allows forward migrations.
 CSV is used only for import and export, never as the project format.
+
+## Export
+
+`grad.core.export.export_csv` writes the working data (journal and formulas applied) to a CSV file that the
+CSV loader reads back with its default options and gets the same numbers:
+
+- UTF-8 with a byte order mark (so spreadsheet programs detect Cyrillic names), `;` between fields, `.` as the
+  decimal separator, one header row of parameter names, quoted only where a name needs it.
+- Time comes first: the project's time column, or a column named `Time` built from the time axis when the
+  project has none (`Time (2)` and so on if a parameter already has that name). Then the chosen parameters
+  in the order given, or every parameter. The time column is never written twice.
+- Values are written with the shortest text that reads back as the same float64 (no rounding), NaN as an
+  empty field, infinities as `inf` and `-inf`.
+- Unknown or repeated parameters, an empty choice and names with line breaks are refused with `ExportError`.
+  The file is written atomically, like project files.
+
+## Application shell
+
+`grad.ui.app.main` (the `grad` command) starts the Qt application with one `MainWindow`.
+
+- **Project model**: `ui.project_model.ProjectModel` is a `QObject` adapter over the current core `Project`.
+  It subscribes to the project and turns its changes into Qt signals: `project_changed` (another project or
+  none), `data_changed` (working data must be read again), `journal_changed` (journal or redo list),
+  `dirty_changed(bool)` and `file_changed` (Save as). It caches the working data. Its methods call core;
+  a `GradError` becomes a `UserMessage` (a Russian heading chosen by action and error type, with core's
+  English message under it) sent by the `error` signal, and the method returns False. Other exceptions
+  are bugs and are not caught there.
+- **Main window**: parameter list (left dock), plot tabs (centre), processing log with Undo/Redo (right dock).
+  Opening, creating or closing with unsaved changes asks Save / Don't save / Cancel. Save on a project
+  without a file runs Save as; cancelling it, or a failed save, cancels the whole action. The current project
+  is replaced only after the new one has loaded.
+- **Unhandled exceptions**: `sys.excepthook` and `threading.excepthook` write the traceback to a rotating log
+  (`logs/grad.log` in the user data folder, `QStandardPaths.AppDataLocation`) and show an error dialog with
+  the message and a button that copies the details. The dialog is not blocking, and errors that arrive while
+  it is open are added to it, so an exception in a slot never closes the application.
+- **Settings** (recent files, window layout) live in `settings.ini` in the same user data folder.
 
 ## What this design removes from v1
 
