@@ -275,6 +275,16 @@ class ProjectModel(QObject):
             return False
         return True
 
+    def apply_all(self, ops: Sequence[Operation]) -> bool:
+        """Append `ops` in order as one change; if any cannot be applied, none is (False, with a message)."""
+        project = self._require()
+        try:
+            project.apply_all(ops)
+        except GradError as exc:
+            self._report(strings.ERROR_APPLY, exc)
+            return False
+        return True
+
     def undo(self) -> bool:
         project = self._require()
         try:

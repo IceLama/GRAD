@@ -69,6 +69,117 @@ PLOTS_TAB = "Графики"
 PLOTS_PLACEHOLDER = "Здесь будут графики по времени."
 NO_PROJECT_PLACEHOLDER = "Откройте проект или создайте новый из файла данных (меню «Файл»)."
 
+# --- plots ----------------------------------------------------------------------------------------------
+
+MENU_PLOTS = "&Графики"
+ACTION_NEW_TIME_PLOT = "Новый график по времени"
+ACTION_NEW_XY_PLOT = "Новый график X–Y"
+ACTION_CLOSE_PLOT = "Закрыть вкладку"
+TIME_PLOT_TAB = "График {}"
+XY_PLOT_TAB = "X–Y {}"
+SPECTRUM_TAB = "Спектр: {}"
+
+NO_VALUE = "—"
+CLOCK_DAY = "{day:+d} сут. {time}"
+AXIS_SECONDS = "Время, с"
+AXIS_CLOCK = "Время"
+
+PLOT_STACKED = "Стопкой"
+PLOT_STACKED_TOOLTIP = "Каждый параметр на своей оси, оси времени связаны"
+PLOT_OVERLAY = "Наложением"
+PLOT_OVERLAY_TOOLTIP = "Параметры на одной оси с легендой"
+PLOT_SELECT_RANGE = "Выделить участок"
+PLOT_SELECT_RANGE_TOOLTIP = "Выделить участок. Можно также провести по графику правой кнопкой мыши."
+PLOT_CLOCK = "Время суток"
+PLOT_CLOCK_TOOLTIP = "Подписывать ось времени временем суток (ЧЧ:ММ:СС)"
+PLOT_CLOCK_UNAVAILABLE = "Время в этом проекте — секунды, а не время суток"
+PLOT_SHOW_ALL = "Показать всё"
+PLOT_SHOW_ALL_TOOLTIP = "Показать всю запись"
+PLOT_EXPORT_PNG = "PNG…"
+PLOT_EXPORT_PNG_TOOLTIP = "Сохранить текущий вид графика в PNG"
+PLOT_EXPORT_SVG = "SVG…"
+PLOT_EXPORT_SVG_TOOLTIP = "Сохранить текущий вид графика в SVG"
+PLOT_CLEAR = "Очистить"
+PLOT_CLEAR_TOOLTIP = "Убрать все параметры с графика"
+PLOT_DROP_HINT = "Перетащите параметры из списка на график"
+PLOT_REMOVE_TRACE = "Убрать «{}» с графика"
+PLOT_REMOVE_SELECTED = "Убрать с графика"
+PLOT_NO_DATA = "{name}: нет данных ({reason})"
+PLOT_REASON_FORMULA = "формула не вычислена: {}"
+PLOT_REASON_NO_PARAMETER = "параметра нет в проекте"
+PLOT_REASON_NO_WORKING_DATA = "рабочие данные не вычислены"
+
+VALUES_PARAMETER = "Параметр"
+VALUES_VALUE = "Значение"
+VALUES_TIME = "Время"
+
+DIALOG_EXPORT_IMAGE = "Сохранить изображение графика"
+FILTER_PNG = "Изображение PNG (*.png)"
+FILTER_SVG = "Рисунок SVG (*.svg)"
+STATUS_IMAGE_SAVED = "Изображение сохранено: {}"
+IMAGE_ERROR_TITLE = "Не удалось сохранить изображение «{}»"
+
+RANGE_TITLE = "Участок: {start} – {end}, длительность {duration} с"
+RANGE_COLUMNS = ("Параметр", "Мин.", "Макс.", "Среднее", "СКО", "СКЗ", "N", "Пропуски")
+RANGE_COLUMN_TOOLTIPS = (
+    "Отмеченные параметры: для вычитания смещения и спектра",
+    "Наименьшее значение",
+    "Наибольшее значение",
+    "Среднее значение",
+    "Среднеквадратическое отклонение (выборочное, ddof = 1)",
+    "Среднеквадратическое значение (RMS)",
+    "Число значений на участке",
+    "Пустые значения (NaN); в статистику не входят",
+)
+RANGE_CUT = "Вырезать"
+RANGE_CUT_GAP = "С разрывом по времени"
+RANGE_CUT_GAP_TOOLTIP = "Остальные отсчёты сохраняют своё время"
+RANGE_CUT_SPLICE = "Со сшивкой по времени"
+RANGE_CUT_SPLICE_TOOLTIP = "Последующие отсчёты сдвигаются по времени к началу участка"
+RANGE_CROP = "Оставить участок"
+RANGE_CROP_TOOLTIP = "Удалить все отсчёты вне участка"
+RANGE_ZERO = "Вычесть"
+RANGE_ZERO_TOOLTIP = "Вычесть из отмеченных параметров их среднее или медиану на участке"
+RANGE_ZERO_MEAN = "Среднее на участке"
+RANGE_ZERO_MEDIAN = "Медиану на участке"
+RANGE_SPECTRUM = "Спектр"
+RANGE_SPECTRUM_TOOLTIP = "Спектр отмеченных параметров на участке"
+RANGE_CALIBRATION = "В градуировку"
+RANGE_CALIBRATION_TOOLTIP = "Передать участок в панель градуировки"
+RANGE_CALIBRATION_UNAVAILABLE = "Панель градуировки появится в следующей версии"
+RANGE_CLEAR = "Снять выделение"
+RANGE_CLEAR_TOOLTIP = "Снять выделение участка (Esc)"
+RANGE_NOTHING_CHECKED = "Отметьте параметры в таблице участка"
+RANGE_SKIPPED = (
+    "Смещение вычитается только из исходных параметров; у производных измените формулу. Пропущены: {}"
+)
+RANGE_NO_STATS = "Статистика не вычислена: {}"
+
+SPECTRUM_METHOD = "Метод:"
+SPECTRUM_FFT = "БПФ (одно окно)"
+SPECTRUM_WELCH = "Уэлч (усреднение)"
+SPECTRUM_LOG = "Логарифмическая шкала"
+SPECTRUM_LOG_TOOLTIP = "Амплитуда в логарифмическом масштабе"
+SPECTRUM_AXIS_FREQUENCY = "Частота, Гц"
+SPECTRUM_AXIS_AMPLITUDE = "Амплитуда"
+SPECTRUM_RANGE = "Участок: {}"
+SPECTRUM_COLUMNS = ("Параметр", "Частота пика, Гц", "Амплитуда пика", "Разрешение, Гц")
+SPECTRUM_ERROR = "Спектр не вычислен: {}"
+
+XY_X = "X:"
+XY_Y = "Y:"
+XY_WHOLE = "Вся запись"
+XY_FROM = "с"
+XY_TO = "по"
+XY_FIT = "Линия:"
+XY_FIT_NONE = "Без линии"
+XY_FIT_ITEM = "{equation} (R² = {r2})"
+XY_FIT_MULTI_TOOLTIP = "Линию можно построить только для градуировки с одним аргументом"
+XY_FIT_LEGEND = "Градуировка"
+XY_POINTS = "Точек: {}"
+XY_THINNED = "Точек: {total}, на экране {shown} (по одной на пиксель)"
+XY_NO_DATA = "Нет данных: {}"
+
 # --- file dialogs ---------------------------------------------------------------------------------------
 
 DIALOG_OPEN_PROJECT = "Открыть проект"
