@@ -1,7 +1,7 @@
-"""Time plot: parameters against time, stacked or overlaid, with a crosshair, range selection and range actions.
+"""Time plot: parameters against time, stacked or overlaid, with a crosshair, range selection and actions.
 
-The plot reads the working data from `ProjectModel` and changes it only by appending journal operations through
-the model. It redraws by itself on `data_changed`, keeping the view.
+The plot reads the working data from `ProjectModel` and changes it only by appending journal operations
+through the model. It redraws by itself on `data_changed`, keeping the view.
 """
 
 import math
@@ -44,7 +44,13 @@ from grad.core.project import ParameterSource
 from grad.ui import strings
 from grad.ui.panels.parameter_list import names_from_mime
 from grad.ui.plots.axes import TimeAxisItem, format_time, format_value
-from grad.ui.plots.common import ask_image_path, configure_pyqtgraph, export_image, trace_color
+from grad.ui.plots.common import (
+    MenuViewBox,
+    ask_image_path,
+    configure_pyqtgraph,
+    export_image,
+    trace_color,
+)
 from grad.ui.plots.decimation import MinMaxPyramid, is_sorted_time, time_gaps
 from grad.ui.plots.range_panel import RangePanel, StatsRow
 from grad.ui.project_model import ProjectModel
@@ -88,14 +94,12 @@ def nearest_index(time: np.ndarray, t: float, is_sorted: bool) -> int | None:
     return int(np.nanargmin(distance))
 
 
-class TimeViewBox(pg.ViewBox):
+class TimeViewBox(MenuViewBox):
     """View of one plot row. Right-drag selects a range; auto-range on X shows the whole record; the context
     menu is the time plot's own (in Russian)."""
 
     range_dragged = Signal(float, float, bool)
     """start, end, finished."""
-    context_menu_requested = Signal(object, object)
-    """this view, screen position (QPoint)."""
 
     def __init__(self, full_x: Callable[[], tuple[float, float] | None], trace: str | None = None) -> None:
         super().__init__()
@@ -134,9 +138,6 @@ class TimeViewBox(pg.ViewBox):
         full = full_x() if full_x is not None else None
         if full is not None:
             self.setXRange(full[0], full[1], padding=0)
-
-    def raiseContextMenu(self, ev: Any) -> None:
-        self.context_menu_requested.emit(self, ev.screenPos().toPoint())
 
 
 class PlotCanvas(pg.GraphicsLayoutWidget):
@@ -251,7 +252,9 @@ class TimePlot(QWidget):
         self._stats_timer.setInterval(STATS_DELAY_MS)
         self._stats_timer.timeout.connect(self._update_stats)
         scene = cast(GraphicsScene, self.canvas.scene())
-        self._mouse_proxy = pg.SignalProxy(scene.sigMouseMoved, rateLimit=CROSSHAIR_RATE, slot=self._on_mouse_moved)
+        self._mouse_proxy = pg.SignalProxy(
+            scene.sigMouseMoved, rateLimit=CROSSHAIR_RATE, slot=self._on_mouse_moved
+        )
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         escape.activated.connect(self.clear_range)

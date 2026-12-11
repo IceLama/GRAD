@@ -2,9 +2,10 @@
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRectF, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QFileDialog, QGraphicsItem, QWidget
@@ -39,6 +40,16 @@ def configure_pyqtgraph() -> None:
 
 def trace_color(index: int) -> QColor:
     return QColor(TRACE_COLORS[index % len(TRACE_COLORS)])
+
+
+class MenuViewBox(pg.ViewBox):
+    """A view whose right-click menu is the widget's own, in Russian, instead of pyqtgraph's English one."""
+
+    context_menu_requested = Signal(object, object)
+    """this view, screen position (QPoint)."""
+
+    def raiseContextMenu(self, ev: Any) -> None:
+        self.context_menu_requested.emit(self, ev.screenPos().toPoint())
 
 
 IMAGE_SUFFIXES = (".png", ".svg")

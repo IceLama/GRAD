@@ -1,4 +1,4 @@
-"""Side panel of a time plot for the selected range: core `range_stats` per parameter and the range actions."""
+"""Side panel of a time plot for the selected range: core `range_stats` of each parameter, range actions."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
