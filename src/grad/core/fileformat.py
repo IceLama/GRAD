@@ -6,6 +6,8 @@ A project file is a ZIP archive without compression (ZIP_STORED) holding two ent
 - `project.json`: `schema_version` and everything else (meta, parameters, formulas, journal, calibrations).
   Fields this version does not know are kept and written back unchanged. Journal entries are operations in
   their JSON form, `{"op": kind, ...}`; an unknown kind makes the file unreadable rather than being skipped.
+  `formulas` maps each derived parameter to its formula text, or to `{"legacy": text}` for a GRAD v1 formula
+  that could not be translated.
 
 Saving is atomic: the archive is written to a temporary file next to the target and moved over it with
 `os.replace`, so a failed save never damages the existing file.
@@ -26,12 +28,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from grad.core.errors import (
+    FormulaError,
     GradFileError,
     JournalError,
     ProjectFileError,
     ProjectValidationError,
     UnsupportedVersionError,
 )
+from grad.core.formulas import Formula, FormulaSet
 from grad.core.operations import Operation, operation_from_dict
 from grad.core.project import (
     META_KEYS,
@@ -48,6 +52,8 @@ SCHEMA_VERSION = 1
 FILE_SUFFIX = ".gradproj"
 RAW_ENTRY = "raw.parquet"
 JSON_ENTRY = "project.json"
+#: Key of a legacy formula's text in `formulas`: `{"legacy": "<v1 text>"}`.
+LEGACY_KEY = "legacy"
 
 
 # --- saving -----------------------------------------------------------------------------------------
@@ -85,7 +91,7 @@ def _document(project: Project, meta: ProjectMeta) -> dict[str, Any]:
         "schema_version": SCHEMA_VERSION,
         "meta": _meta_to_json(meta),
         "parameters": [_parameter_to_json(p) for p in project.parameters.values()],
-        "formulas": dict(project.formulas),
+        "formulas": {name: _formula_to_json(f) for name, f in project.formulas.items()},
         "journal": [op.to_dict() for op in project.journal],
         "calibrations": list(project.calibrations),
     }
@@ -115,6 +121,10 @@ def _parameter_to_json(param: ParameterMeta) -> dict[str, Any]:
         "source": param.source.value,
         **param.extra,
     }
+
+
+def _formula_to_json(formula: Formula) -> str | dict[str, str]:
+    return {LEGACY_KEY: formula.text} if formula.legacy else formula.text
 
 
 def _raw_to_table(raw: pd.DataFrame) -> pa.Table:
@@ -178,7 +188,7 @@ def load(path: str | os.PathLike[str]) -> Project:
             raw,
             meta=_meta_from_json(_get(document, "meta", dict, source), source),
             parameters=_parameters_from_json(_get(document, "parameters", list, source), source),
-            formulas=_get(document, "formulas", dict, source),
+            formulas=_formulas_from_json(_get(document, "formulas", dict, source), source),
             journal=_journal_from_json(_get(document, "journal", list, source), source),
             calibrations=_get(document, "calibrations", list, source),
             extra={k: v for k, v in document.items() if k not in RESERVED_KEYS},
@@ -272,6 +282,22 @@ def _parameters_from_json(entries: list[Any], source: Path) -> dict[str, Paramet
             _fail(source, f"parameter {param.name!r} is listed twice")
         parameters[param.name] = param
     return parameters
+
+
+def _formulas_from_json(entries: dict[str, Any], source: Path) -> FormulaSet:
+    formulas: list[Formula] = []
+    for name, value in entries.items():
+        if isinstance(value, dict) and value.keys() == {LEGACY_KEY} and isinstance(value[LEGACY_KEY], str):
+            text, legacy = value[LEGACY_KEY], True
+        elif isinstance(value, str):
+            text, legacy = value, False
+        else:
+            _fail(source, f'formula {name!r} must be a string or {{"{LEGACY_KEY}": string}}')
+        try:
+            formulas.append(Formula(name, text, legacy))
+        except FormulaError as exc:
+            _fail(source, f"formula {name!r}: {exc.reason}")
+    return FormulaSet(formulas)
 
 
 def _journal_from_json(entries: list[Any], source: Path) -> list[Operation]:

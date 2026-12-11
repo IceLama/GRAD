@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -6,8 +7,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from grad.core.errors import GradError, JournalError, OperationError, ProjectValidationError, TimeBaseError
+from grad.core.errors import (
+    FormulaError,
+    GradError,
+    JournalError,
+    OperationError,
+    ProjectValidationError,
+    TimeBaseError,
+)
+from grad.core.formulas import Formula, FormulaSet
 from grad.core.operations import Crop, ShiftSamples, ZeroOffset
+from grad.core.pipeline import compute
 from grad.core.project import (
     ParameterMeta,
     ParameterSource,
@@ -472,3 +482,86 @@ def test_redo_that_no_longer_applies_keeps_the_redo_list() -> None:
 def test_journal_holds_operations_only() -> None:
     with pytest.raises(ProjectValidationError, match="Journal entry 2 is not an operation"):
         Project(frame(a=[1.0]), journal=[Crop(0.0, 1.0), {"op": "crop", "t_start": 0.0, "t_end": 1.0}])  # type: ignore[list-item]
+
+
+# --- formulas ---------------------------------------------------------------------------------------------
+
+
+def test_formulas_are_a_formula_set_bound_to_the_raw_parameters() -> None:
+    project = Project(frame(a=[1.0]), formulas={"b": "a * 2"})
+    assert isinstance(project.formulas, FormulaSet)
+    assert project.formulas["b"] == Formula("b", "a * 2")
+    assert project.formulas.raw_names == {"a"}
+    from_set = Project(frame(a=[1.0]), formulas=FormulaSet({"b": "a"}))
+    assert from_set.formulas.raw_names == {"a"}
+    assert from_set.formulas.problems() == {}
+
+
+def test_stored_formulas_with_errors_are_kept() -> None:
+    project = Project(frame(a=[1.0]), formulas={"b": "foo(", "c": "c + 1", "d": "a"})
+    assert list(project.formulas) == ["b", "c", "d"]
+    assert list(project.formulas.problems()) == ["b", "c"]
+
+
+def test_formula_changes_keep_parameters_in_step() -> None:
+    project = Project(frame(a=[1.0, 2.0]), ProjectMeta(sample_rate_hz=1.0), dirty=False)
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+
+    project.add_formula("c", "b + 1")  # uses a parameter that does not exist yet
+    project.add_formula("b", "a * 2")
+    assert list(project.parameters) == ["a", "c", "b"]
+    assert project.parameters["b"] == ParameterMeta("b", source=ParameterSource.DERIVED)
+    assert project.dirty
+    assert changes == [ProjectChange.FORMULAS, ProjectChange.FORMULAS]
+    assert compute(project).df["c"].tolist() == [3.0, 5.0]
+
+    project.update_parameter("b", unit="кН")
+    project.update_formula("b", "a * 3")
+    assert project.parameters["b"].unit == "кН"
+    assert compute(project).df["c"].tolist() == [4.0, 7.0]
+
+    project.remove_formula("b")
+    assert list(project.parameters) == ["a", "c"]
+    assert "c" in compute(project).formula_errors
+    assert changes[-2:] == [ProjectChange.FORMULAS, ProjectChange.FORMULAS]
+
+
+def test_rename_formula_moves_info_and_rewrites_formulas() -> None:
+    project = Project(
+        frame(a=[1.0]), ProjectMeta(sample_rate_hz=1.0), formulas={"b": "a * 2", "c": "b + `b`"}
+    )
+    project.update_parameter("b", unit="кН", description="двойное")
+    project.rename_formula("b", "Ny.1 b")
+    assert list(project.parameters) == ["a", "Ny.1 b", "c"]
+    assert project.parameters["Ny.1 b"] == ParameterMeta(
+        "Ny.1 b", unit="кН", description="двойное", source=ParameterSource.DERIVED
+    )
+    assert project.formulas["c"].text == "`Ny.1 b` + `Ny.1 b`"
+    assert compute(project).df["c"].tolist() == [4.0]
+
+
+def test_failed_formula_changes_leave_the_project_untouched() -> None:
+    project = Project(frame(a=[1.0]), formulas={"b": "a"}, dirty=False)
+    changes: list[ProjectChange] = []
+    project.subscribe(changes.append)
+    formulas, parameters = project.formulas, dict(project.parameters)
+
+    attempts: list[Callable[[], None]] = [
+        lambda: project.add_formula("a", "1"),  # raw parameter
+        lambda: project.add_formula("b", "1"),  # already defined
+        lambda: project.add_formula("c", "foo(a)"),  # unknown function
+        lambda: project.add_formula("c", "c * 2"),  # refers to itself
+        lambda: project.update_formula("b", "b + 1"),
+        lambda: project.update_formula("z", "1"),
+        lambda: project.remove_formula("z"),
+        lambda: project.rename_formula("a", "q"),  # raw parameters are not renamed here
+        lambda: project.rename_formula("b", "a"),
+    ]
+    for attempt in attempts:
+        with pytest.raises(FormulaError):
+            attempt()
+    assert project.formulas is formulas
+    assert dict(project.parameters) == parameters
+    assert not project.dirty
+    assert changes == []
